@@ -260,11 +260,15 @@ jobs:
           # and, when a ticket lists it, that ticket's command; or, when the lock is free,
           # how many tickets ahead of ours wait for it. Our ticket number is kept in $myseq
           # so the count still holds once the queue has dropped our ticket on timeout. A
-          # failed probe yields text, never a step failure.
+          # probe that fails or reports no lock state reads as unknown, never as held, and
+          # never fails the step.
           myseq=""
           lock_state() {
             local st hp cmd ahead seq
-            st=$("$Q" status 2>/dev/null) || true
+            if ! st=$("$Q" status 2>/dev/null) || ! grep -q '^lock: ' <<<"$st"; then
+              state="unknown (queue status failed)"
+              return 0
+            fi
             if grep -q '^lock: free' <<<"$st"; then
               seq=$(awk -v me="pid=$qpid" '/^ *#[0-9]/ && $2 == me { print substr($1, 2) + 0; exit }' <<<"$st")
               if [[ -n "$seq" ]]; then
@@ -287,7 +291,11 @@ jobs:
           # The queue runs in the background so this shell can print one waiting line a
           # minute until the command starts; the command touches the marker first. pytest's
           # output and exit code pass through unchanged. A cancel (TERM / INT) is forwarded
-          # to the queue and its child, so pytest still dies with the job.
+          # to the queue and its child, so pytest still dies with the job. A background job
+          # starts with SIGINT and SIGQUIT ignored and stdin on /dev/null, so the queue is
+          # launched with both signals reset to default and the step's stdin, as pytest gets
+          # without the lock. The ticket's command starts with a GPU_LOCK_JOB label naming
+          # the repository and job, so a waiting line naming this job as holder says which.
           marker="$RUNNER_TEMP/gpu-lock-acquired.$$"
           rm -f "$marker"
           # shellcheck disable=SC2317,SC2329  # reached through the traps below
@@ -299,9 +307,10 @@ jobs:
             exit "$1"
           }
           # shellcheck disable=SC2016  # the inner sh expands these
-          GPU_LOCK_MARKER="$marker" "$Q" run -w $((10#$WAIT_MIN * 60)) -- sh -c \
+          GPU_LOCK_MARKER="$marker" env --default-signal=INT,QUIT "$Q" run -w $((10#$WAIT_MIN * 60)) -- \
+            env "GPU_LOCK_JOB=$GITHUB_REPOSITORY/$GITHUB_JOB" sh -c \
             ': >"$GPU_LOCK_MARKER"; nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader; exec "$@"' sh \
-            .venv/bin/pytest "${cov_args[@]}" ${{ inputs.pytest-args }} &
+            .venv/bin/pytest "${cov_args[@]}" ${{ inputs.pytest-args }} 0<&0 &
           qpid=$!
           trap 'stop 143' TERM
           trap 'stop 130' INT
@@ -319,7 +328,7 @@ jobs:
           rc=0
           wait "$qpid" || rc=$?
           trap - TERM INT
-          if [[ $rc -eq 75 ]]; then
+          if [[ $rc -eq 75 && ! -e "$marker" ]]; then
             lock_state
             echo "::error::GPU lock ${GPU_QUEUE_LOCK:-/tmp/gpu-queue.lock} not acquired within $WAIT_MIN min; $state"
           fi
