@@ -56,8 +56,18 @@ on:
         required: false
         type: boolean
         default: true
+      gpu-lock-wait-minutes:
+        description: >
+          With gpu-lock, the longest the job waits for the host GPU lock, in
+          whole minutes; the floor is 30. timeout-minutes must exceed it and
+          also cover the suite and any runner hold before the job's first step.
+        required: false
+        type: number
+        default: 30
       timeout-minutes:
-        description: 'Job timeout; must exceed the 30 min lock wait plus the suite'
+        description: >
+          Job timeout. With gpu-lock it must exceed gpu-lock-wait-minutes and
+          also cover the suite and any runner hold before the job's first step.
         required: false
         type: number
         default: 90
@@ -84,6 +94,24 @@ jobs:
       UV_PYTHON: ${{ inputs.python-version }}
       UV_PYTHON_PREFERENCE: only-managed
     steps:
+      # Fails before any work when the lock wait is below its floor or the job
+      # timeout leaves no time beyond it. Callers without gpu-lock are not checked.
+      - name: Check GPU lock timing
+        if: ${{ inputs.gpu-lock }}
+        env:
+          WAIT_MIN: ${{ inputs.gpu-lock-wait-minutes }}
+          TIMEOUT_MIN: ${{ inputs.timeout-minutes }}
+        run: |
+          if [[ ! "$WAIT_MIN" =~ ^[0-9]+$ ]] || [[ $((10#$WAIT_MIN)) -lt 30 ]]; then
+            echo "::error::gpu-lock-wait-minutes is $WAIT_MIN: it must be a whole number of minutes, at least 30"
+            exit 1
+          fi
+          if ! awk -v t="$TIMEOUT_MIN" -v w="$WAIT_MIN" 'BEGIN { exit !(t + 0 > w + 0) }'; then
+            echo "::error::timeout-minutes ($TIMEOUT_MIN) must be greater than gpu-lock-wait-minutes ($WAIT_MIN), and also cover the suite and any runner hold before the first step"
+            exit 1
+          fi
+          echo "GPU lock wait up to $WAIT_MIN min, job timeout $TIMEOUT_MIN min"
+
       - uses: actions/checkout@v4
 
       - name: Install uv
@@ -200,6 +228,7 @@ jobs:
         env:
           COVERAGE: ${{ inputs.coverage }}
           GPU_LOCK: ${{ inputs.gpu-lock }}
+          WAIT_MIN: ${{ inputs.gpu-lock-wait-minutes }}
         run: |
           cov_args=()
           if [[ "$COVERAGE" == true ]]; then
@@ -220,20 +249,81 @@ jobs:
           # holds the lock between jobs hands it over only to a ticketed waiter, and a bare
           # flock would wait out the whole timeout behind it. The queue stamps our pid in the
           # lock, exports GPU_QUEUE_LOCK_HELD, keeps the locked fd from pytest, and exits 75
-          # naming the holder on timeout. The host publishes the script; without it the run
-          # fails rather than take the lock blind.
+          # on timeout. The host publishes the script; without it the run fails rather than
+          # take the lock blind.
           Q=/opt/gpu-run-serialization/gpu_queue.sh
           if [[ ! -x "$Q" ]]; then
             echo "::error::$Q not found: gpu-lock: true needs the host's GPU queue script"
             exit 1
           fi
+          # Who the wait is on, read from the queue's own status into $state: the holder pid
+          # and, when a ticket lists it, that ticket's command; or, when the lock is free,
+          # how many tickets ahead of ours wait for it. Our ticket number is kept in $myseq
+          # so the count still holds once the queue has dropped our ticket on timeout. A
+          # failed probe yields text, never a step failure.
+          myseq=""
+          lock_state() {
+            local st hp cmd ahead seq
+            st=$("$Q" status 2>/dev/null) || true
+            if grep -q '^lock: free' <<<"$st"; then
+              seq=$(awk -v me="pid=$qpid" '/^ *#[0-9]/ && $2 == me { print substr($1, 2) + 0; exit }' <<<"$st")
+              if [[ -n "$seq" ]]; then
+                myseq=$seq
+              fi
+              ahead=$(awk -v mine="${myseq:-0}" '/^ *#[0-9]/ {
+                s = substr($1, 2) + 0; if (mine == 0 || s < mine) n++ } END { print n + 0 }' <<<"$st")
+              state="free, queued behind $ahead earlier ticket(s)"
+              return 0
+            fi
+            hp=$(sed -n 's/^holder: //p' <<<"$st")
+            if [[ ! "$hp" =~ ^[0-9]+$ ]]; then
+              state="held by unidentified"
+              return 0
+            fi
+            cmd=$(awk -v p="pid=$hp" '/^ *#[0-9]/ && $2 == p {
+              sub(/^ *#[^ ]+ +pid=[^ ]+ +proto=[^ ]+ +waiting=[^ ]+ */, ""); print; exit }' <<<"$st")
+            state="held by pid $hp${cmd:+ ($cmd)}"
+          }
+          # The queue runs in the background so this shell can print one waiting line a
+          # minute until the command starts; the command touches the marker first. pytest's
+          # output and exit code pass through unchanged. A cancel (TERM / INT) is forwarded
+          # to the queue and its child, so pytest still dies with the job.
+          marker="$RUNNER_TEMP/gpu-lock-acquired.$$"
+          rm -f "$marker"
+          # shellcheck disable=SC2317,SC2329  # reached through the traps below
+          stop() {
+            pkill -TERM -P "$qpid" 2>/dev/null || true
+            kill -TERM "$qpid" 2>/dev/null || true
+            wait "$qpid" 2>/dev/null || true
+            rm -f "$marker"
+            exit "$1"
+          }
+          # shellcheck disable=SC2016  # the inner sh expands these
+          GPU_LOCK_MARKER="$marker" "$Q" run -w $((10#$WAIT_MIN * 60)) -- sh -c \
+            ': >"$GPU_LOCK_MARKER"; nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader; exec "$@"' sh \
+            .venv/bin/pytest "${cov_args[@]}" ${{ inputs.pytest-args }} &
+          qpid=$!
+          trap 'stop 143' TERM
+          trap 'stop 130' INT
+          tick=60
+          start=$SECONDS
+          next=$tick
+          while kill -0 "$qpid" 2>/dev/null && [[ ! -e "$marker" ]]; do
+            if [[ $((SECONDS - start)) -ge $next && $next -lt $((10#$WAIT_MIN * tick)) ]]; then
+              lock_state
+              echo "waiting on host lock $state ($((next / tick)) min of $WAIT_MIN)"
+              next=$((next + tick))
+            fi
+            sleep 1
+          done
           rc=0
-          "$Q" run -w 1800 -- sh -c \
-            'nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader; exec "$@"' sh \
-            .venv/bin/pytest "${cov_args[@]}" ${{ inputs.pytest-args }} || rc=$?
+          wait "$qpid" || rc=$?
+          trap - TERM INT
           if [[ $rc -eq 75 ]]; then
-            echo "::error::GPU lock /tmp/gpu-queue.lock still held after 1800 s (holder in the gpu_queue line above)"
+            lock_state
+            echo "::error::GPU lock ${GPU_QUEUE_LOCK:-/tmp/gpu-queue.lock} not acquired within $WAIT_MIN min; $state"
           fi
+          rm -f "$marker"
           exit "$rc"
 
       - name: Coverage summary
