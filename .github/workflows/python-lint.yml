@@ -35,9 +35,9 @@ on:
       cache-dependency-glob:
         description: >
           Newline-separated globs keying the uv cache. Callers whose Python is
-          NOT at the repo root must override this: setup-uv treats a
-          zero-match glob as a hard error, so the default aborts the job
-          before ruff runs. Example: 'bindings/python/pyproject.toml'.
+          NOT at the repo root should override this: with no match setup-uv
+          only warns and the cache key never changes. Example:
+          'bindings/python/pyproject.toml'.
         required: false
         type: string
         default: |
@@ -52,19 +52,19 @@ jobs:
       matrix:
         python-version: ${{ fromJSON(inputs.python-versions) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           # Self-hosted runners keep uv's cache on the host.
           enable-cache: ${{ !contains(inputs.runs-on, 'self-hosted') }}
           cache-dependency-glob: ${{ inputs.cache-dependency-glob }}
 
-      # setup-uv points UV_CACHE_DIR at the job's temp dir, which the runner
-      # wipes after every job; on a self-hosted runner keep the cache in the
-      # runner user's home so the lint tools install from it instead of
-      # re-downloading every run.
+      # On a self-hosted runner the cache input is off and setup-uv sets no
+      # UV_CACHE_DIR; pin the cache to the runner user's home explicitly so
+      # the lint tools install from a warm cache instead of re-downloading
+      # every run, whatever setup-uv's or uv's defaults are.
       - name: Persistent uv cache (self-hosted)
         if: ${{ contains(inputs.runs-on, 'self-hosted') }}
         run: echo "UV_CACHE_DIR=$HOME/.cache/uv" >> "$GITHUB_ENV"

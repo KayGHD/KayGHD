@@ -112,22 +112,22 @@ jobs:
           fi
           echo "GPU lock wait up to $WAIT_MIN min, job timeout $TIMEOUT_MIN min"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           # Self-hosted runners keep uv's cache on the host.
           enable-cache: ${{ !contains(inputs.runs-on, 'self-hosted') }}
-          # Keyed on pyproject.toml, which always exists: setup-uv fails hard on
-          # a glob that matches nothing, and a missing uv.lock must fail at
-          # `uv sync --locked` with uv's own message, not here.
+          # Keyed on pyproject.toml, which always exists: a glob that matches
+          # nothing leaves the cache key fixed, and a missing uv.lock must fail
+          # at `uv sync --locked` with uv's own message, not here.
           cache-dependency-glob: '**/pyproject.toml'
 
-      # setup-uv points UV_CACHE_DIR at the job's temp dir, which the runner
-      # wipes after every job; on a self-hosted runner keep the cache in the
-      # runner user's home so each job's fresh venv is hardlinked from a warm
-      # cache instead of re-downloading every wheel.
+      # On a self-hosted runner the cache input is off and setup-uv sets no
+      # UV_CACHE_DIR; pin the cache to the runner user's home explicitly so
+      # each job's fresh venv is hardlinked from a warm cache instead of
+      # re-downloading every wheel, whatever setup-uv's or uv's defaults are.
       - name: Persistent uv cache (self-hosted)
         if: ${{ contains(inputs.runs-on, 'self-hosted') }}
         run: echo "UV_CACHE_DIR=$HOME/.cache/uv" >> "$GITHUB_ENV"
@@ -355,7 +355,7 @@ jobs:
 
       - name: Upload coverage and pyright reports
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: reports
           path: |
