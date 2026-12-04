@@ -74,7 +74,8 @@ case "${RUNNER_ENVIRONMENT:-}" in
         "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/$TARGET/rustup-init"
       echo "$RUSTUP_INIT_SHA256  $RUNNER_TEMP/rustup-init" | sha256sum -c -
       chmod +x "$RUNNER_TEMP/rustup-init"
-      "$RUNNER_TEMP/rustup-init" -y --no-modify-path --default-toolchain none --profile minimal
+      # A Rust elsewhere on PATH is expected: $CARGO_HOME/bin comes first for this and every later step.
+      RUSTUP_INIT_SKIP_PATH_CHECK=yes "$RUNNER_TEMP/rustup-init" -y --no-modify-path --default-toolchain none --profile minimal
       # the pinned rustup never replaces itself
       rustup set auto-self-update disable
     fi
