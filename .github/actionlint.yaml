@@ -5,3 +5,6 @@ paths:
   '**/rust-pyo3.yml':
     ignore:
       - 'property "workflow_(sha|repository)" is not defined in object type'
+  '**/python-test.yml':
+    ignore:
+      - 'property "workflow_(sha|repository)" is not defined in object type'
