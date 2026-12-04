@@ -61,17 +61,20 @@ if not isinstance(old_doc, dict) or not isinstance(new_doc, dict):
 ON = True if True in new_doc or True in old_doc else "on"
 
 
-def workflow_call(doc, label):
-    """The doc's on.workflow_call mapping; a named failure and {} when it has none."""
+def workflow_call(doc):
+    """The doc's on.workflow_call mapping, or None when it has none."""
     on = doc.get(ON)
     if not isinstance(on, dict) or not isinstance(on.get("workflow_call"), dict):
-        fail(1, f"{label} has no on.workflow_call")
-        return {}
+        return None
     return on["workflow_call"]
 
 
-old_wc = workflow_call(old_doc, "baseline python-test.yml")
-new_wc = workflow_call(new_doc, "python-test.yml")
+old_wc, new_wc = workflow_call(old_doc), workflow_call(new_doc)
+if old_wc is None or new_wc is None:
+    # Every other assertion would only repeat this one.
+    which = "baseline python-test.yml" if old_wc is None else "python-test.yml"
+    print(f"(1) {which} has no on.workflow_call")
+    sys.exit(1)
 
 
 NEW_INPUTS = {"native-package", "native-module"}
