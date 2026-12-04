@@ -208,6 +208,7 @@ run_setup
 assert_eq 1 "$RC" "S10 exit"
 assert_contains "$(<"$CALLS_LOG")" "curl" "S10 curl called"
 assert_contains "$(<"$CALLS_LOG")" "$PINNED_URL" "S10 pinned URL"
+assert_contains "$OUT" "FAILED" "S10 failure came from sha256sum"
 if [[ -e "$SANDBOX/tc/rust/cargo/bin/rustup" ]]; then
   fail "S10 the downloaded stub ran despite the hash mismatch"
 fi
@@ -226,6 +227,21 @@ if [[ -e "$SANDBOX/tc/rust/cargo/registry/marker" ]]; then
 fi
 assert_contains "$(<"$CALLS_LOG")" "$PINNED_URL" "S11 pinned URL"
 assert_not_contains "$OUT" "rustup present" "S11 not reported present"
+teardown_sandbox
+
+# S11b a cached rustup that cannot report its version counts as absent
+selfhosted
+mkdir -p "$SANDBOX/tc/rust/cargo/bin" "$SANDBOX/tc/rust/cargo/registry"
+printf '#!/bin/sh\nexit 1\n' >"$SANDBOX/tc/rust/cargo/bin/rustup"
+chmod +x "$SANDBOX/tc/rust/cargo/bin/rustup"
+touch "$SANDBOX/tc/rust/cargo/registry/marker"
+run_setup
+assert_eq 1 "$RC" "S11b exit"
+if [[ -e "$SANDBOX/tc/rust/cargo/registry/marker" ]]; then
+  fail "S11b the old home was not removed"
+fi
+assert_contains "$(<"$CALLS_LOG")" "$PINNED_URL" "S11b pinned URL"
+assert_contains "$OUT" "FAILED" "S11b failure came from sha256sum"
 teardown_sandbox
 
 # S12 prune: every toolchain but the active one goes

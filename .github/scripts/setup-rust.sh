@@ -62,7 +62,7 @@ case "${RUNNER_ENVIRONMENT:-}" in
     export PATH="$CARGO_HOME/bin:$PATH"
     present=""
     if [[ -x "$CARGO_HOME/bin/rustup" ]]; then
-      present=$("$CARGO_HOME/bin/rustup" --version | cut -d' ' -f2)
+      present=$("$CARGO_HOME/bin/rustup" --version 2>/dev/null | cut -d' ' -f2) || present=""
     fi
     if [[ "$present" == "$RUSTUP_VERSION" ]]; then
       echo "rustup present: $present"
