@@ -230,6 +230,19 @@ jobs:
           echo "uv sync --locked ${args[*]}"
           uv sync --locked "${args[@]}"
 
+      # uv accepts --reinstall-package for any name, so a misspelt native-package,
+      # or the module name in its place, would serve a stale cached extension.
+      - name: Check the native package is installed
+        if: ${{ inputs.native-package != '' }}
+        env:
+          NATIVE_PACKAGE: ${{ inputs.native-package }}
+        run: |
+          if ! got=$(.venv/bin/python -c 'import importlib.metadata as m, sys; print(m.version(sys.argv[1]))' "$NATIVE_PACKAGE" 2>/dev/null); then
+            echo "::error::native-package '$NATIVE_PACKAGE' is not installed by uv sync: give the distribution name, not the module name"
+            exit 1
+          fi
+          echo "$NATIVE_PACKAGE $got"
+
       - name: Host-matched installs
         if: ${{ inputs.host-matched != '' }}
         env:

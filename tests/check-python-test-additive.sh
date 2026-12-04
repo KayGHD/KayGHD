@@ -184,6 +184,7 @@ GATED = [
     ("Check out the shared scripts", EITHER_GATE),
     ("Set up Rust", PACKAGE_GATE),
     ("Native build env", PACKAGE_GATE),
+    ("Check the native package is installed", PACKAGE_GATE),
     ("Import the native module", MODULE_GATE),
 ]
 got = [(s.get("name"), s.get("if")) for s in gated]
@@ -197,6 +198,7 @@ PLACES = [
         ["Set up Rust", "Native build env"],
         "App token for private git dependencies",
     ),
+    ("uv sync (locked)", ["Check the native package is installed"], "Host-matched installs"),
     ("Host-matched installs", ["Import the native module"], "pyright ratchet"),
 ]
 for before, between, after in PLACES:
@@ -230,6 +232,9 @@ want_build_env = (
 )
 if build_env != want_build_env:
     fail(3, f"Native build env run must be exactly {want_build_env!r}: got {build_env!r}")
+pkg = by_name.get("Check the native package is installed", {})
+if pkg.get("env") != {"NATIVE_PACKAGE": "${{ inputs.native-package }}"} or "${{" in str(pkg.get("run")):
+    fail(3, f"Check the native package is installed must take NATIVE_PACKAGE through env only: {pkg!r}")
 imp = by_name.get("Import the native module", {})
 want_imp = 'bash .kayghd-ci/.github/scripts/import-check.sh .venv/bin/python "$NATIVE_MODULE"'
 if imp.get("run") != want_imp or imp.get("env") != {"NATIVE_MODULE": "${{ inputs.native-module }}"}:
