@@ -30,7 +30,7 @@ jobs:
 | `check-manifests` | string, **required** | Newline list of `Cargo.toml` paths; each gets `cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings`. |
 | `test-manifests` | string, `''` | Newline list; each gets `cargo test --locked`. Name pyo3-free crates here; a binding crate is clippy-only and is tested through pytest. |
 | `cargo-debug` | string, `'0'` | Value of `CARGO_PROFILE_DEV_DEBUG` and `CARGO_PROFILE_TEST_DEBUG`, e.g. `line-tables-only` for backtraces. |
-| `python-version` | string, `'3.12'` | Interpreter for the `python` job, and `PYO3_PYTHON` for the `rust` job. |
+| `python-version` | string, `'3.12'` | Interpreter for the `python` job, which needs 3.11 or later, and `PYO3_PYTHON` for the `rust` job. |
 | `python-project` | string, `''` | Directory of the maturin `pyproject.toml`, relative to the repository root. Empty skips the `python` job. |
 | `python-install` | string, `'pip'` | `pip` is the only supported value: `uv venv`, then `uv pip install` of the project with its extras. A uv-locked project calls `python-test.yml` with `native-package` instead (see below). |
 | `python-extras` | string, `'test'` | Comma-separated extras installed with the project. |
@@ -65,7 +65,7 @@ A caller may pin `rust-pyo3.yml@<branch or sha>`. The helper scripts are checked
 
 ### A uv-locked project with an extension
 
-Call `python-test.yml` with `native-package: <dist name>` and `native-module: <module>` for the Python suite with its coverage floor and pyright ratchet, and `rust-pyo3.yml` with `python-project: ''` for fmt, clippy and cargo test. The same caller contract applies: a root `rust-toolchain.toml` and committed `Cargo.lock` files.
+Call `python-test.yml` with `native-package: <dist name>` and `native-module: <module>` for the Python suite with its coverage floor and pyright ratchet, and `rust-pyo3.yml` with `python-project: ''` for fmt, clippy and cargo test. The same caller contract applies: a root `rust-toolchain.toml` and committed `Cargo.lock` files. The self-hosted runner requirements above apply to `native-package` as well.
 
 | `python-test.yml` input | Type, default | Contract |
 |---|---|---|
