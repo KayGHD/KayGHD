@@ -1,0 +1,184 @@
+name: Rust PyO3 (shared)
+
+# Reusable Rust + PyO3 + maturin workflow. Pin callers to a tag (e.g. @v2), not @main.
+#
+# Contract: the repo has a root rust-toolchain.toml with an exact channel and
+# commits every Cargo.lock. The Python project, when there is one, is a maturin
+# project whose extras hold pytest.
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: >
+          JSON runner label list for both jobs. The default is a GitHub-hosted
+          runner; pass a self-hosted runner's labels to run there, e.g.
+          '["self-hosted"]'.
+        required: false
+        type: string
+        default: '["ubuntu-latest"]'
+      rust-runs-on:
+        description: 'JSON runner label list for the rust job; empty uses runs-on'
+        required: false
+        type: string
+        default: ''
+      python-runs-on:
+        description: 'JSON runner label list for the python job; empty uses runs-on'
+        required: false
+        type: string
+        default: ''
+      check-manifests:
+        description: >
+          Newline list of Cargo.toml paths. Each gets cargo fmt --check and
+          cargo clippy over all targets with warnings denied.
+        required: true
+        type: string
+      test-manifests:
+        description: >
+          Newline list of Cargo.toml paths. Each gets cargo test on the locked dependencies. Name
+          the pyo3-free crates here; a binding crate is clippy-only and is
+          tested through pytest.
+        required: false
+        type: string
+        default: ''
+      cargo-debug:
+        description: >
+          Value of CARGO_PROFILE_DEV_DEBUG and CARGO_PROFILE_TEST_DEBUG, e.g.
+          line-tables-only for backtraces. Validated by the Rust setup.
+        required: false
+        type: string
+        default: '0'
+      python-version:
+        description: 'Interpreter for the python job and PYO3_PYTHON for the rust job'
+        required: false
+        type: string
+        default: '3.12'
+      python-project:
+        description: >
+          Directory of the maturin pyproject.toml, relative to the repository
+          root. Empty skips the python job.
+        required: false
+        type: string
+        default: ''
+      python-install:
+        description: >
+          Install mode for the python job. pip is the only supported value:
+          uv venv, then uv pip install of the project with its extras.
+        required: false
+        type: string
+        default: 'pip'
+      python-extras:
+        description: 'Comma-separated extras installed with the python project'
+        required: false
+        type: string
+        default: 'test'
+      native-module:
+        description: >
+          Dotted module imported before pytest; the python job fails if it does
+          not import.
+        required: false
+        type: string
+        default: ''
+      pytest-args:
+        description: 'Appended verbatim to pytest, which runs from the repository root'
+        required: false
+        type: string
+        default: ''
+      timeout-minutes:
+        description: 'Timeout for each job'
+        required: false
+        type: number
+        default: 60
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rust:
+    runs-on: ${{ fromJSON(inputs.rust-runs-on || inputs.runs-on) }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    env:
+      UV_PYTHON: ${{ inputs.python-version }}
+      UV_PYTHON_PREFERENCE: only-managed
+    steps:
+      - uses: actions/checkout@v7
+
+      # The scripts below must come from the same commit as this workflow, whatever
+      # ref the caller pinned. An empty or malformed value fails here, before any
+      # checkout of the wrong revision.
+      - name: Locate this workflow's commit
+        env:
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+        run: |
+          if [[ -z "$WF_REPO" || ! "$WF_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::job.workflow_repository='$WF_REPO' job.workflow_sha='$WF_SHA': this workflow needs a runner that provides both"
+            exit 1
+          fi
+          echo "shared scripts: $WF_REPO@$WF_SHA"
+
+      - name: Check out the shared scripts
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .kayghd-ci
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Set up Rust
+        env:
+          CARGO_DEBUG: ${{ inputs.cargo-debug }}
+        run: bash .kayghd-ci/.github/scripts/setup-rust.sh
+
+      # Installs an interpreter only, no packages, and a Rust-only caller may have
+      # no pyproject.toml for a cache glob to match, so the cache stays off.
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Persistent uv cache (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: echo "UV_CACHE_DIR=$HOME/.cache/uv" >> "$GITHUB_ENV"
+
+      # PyO3 build scripts probe an interpreter during clippy and test.
+      - name: Python for PyO3 build scripts
+        run: |
+          uv python install "$UV_PYTHON"
+          echo "PYO3_PYTHON=$(uv python find --no-project "$UV_PYTHON")" >> "$GITHUB_ENV"
+
+      - name: Cargo workspaces for the cache (GitHub-hosted)
+        id: cache-ws
+        if: ${{ runner.environment != 'self-hosted' }}
+        env:
+          CHECK: ${{ inputs.check-manifests }}
+          TEST: ${{ inputs.test-manifests }}
+        run: |
+          MANIFESTS="$CHECK"$'\n'"$TEST" bash .kayghd-ci/.github/scripts/cargo-each.sh --rust-cache-workspaces >> "$GITHUB_OUTPUT"
+
+      # After the Rust setup: the cache key includes the rustc version.
+      - name: rust-cache (GitHub-hosted)
+        if: ${{ runner.environment != 'self-hosted' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ${{ steps.cache-ws.outputs.workspaces }}
+          cache-bin: 'false'
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+      - name: cargo fmt --check
+        env:
+          MANIFESTS: ${{ inputs.check-manifests }}
+        run: bash .kayghd-ci/.github/scripts/cargo-each.sh fmt --check
+
+      - name: cargo clippy
+        env:
+          MANIFESTS: ${{ inputs.check-manifests }}
+        run: bash .kayghd-ci/.github/scripts/cargo-each.sh clippy --locked --all-targets -- -D warnings
+
+      - name: cargo test
+        if: ${{ inputs.test-manifests != '' }}
+        env:
+          MANIFESTS: ${{ inputs.test-manifests }}
+        run: bash .kayghd-ci/.github/scripts/cargo-each.sh test --locked

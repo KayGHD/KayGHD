@@ -1,0 +1,7 @@
+# actionlint does not yet type job.workflow_repository / job.workflow_sha
+# (GitHub's job context, documented for reusable workflows); ignore exactly
+# those two messages in the workflows that use them.
+paths:
+  '**/rust-pyo3.yml':
+    ignore:
+      - 'property "workflow_(sha|repository)" is not defined in object type'
