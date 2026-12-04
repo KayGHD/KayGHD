@@ -35,9 +35,9 @@ on:
         type: string
       test-manifests:
         description: >
-          Newline list of Cargo.toml paths. Each gets cargo test on the locked dependencies. Name
-          the pyo3-free crates here; a binding crate is clippy-only and is
-          tested through pytest.
+          Newline list of Cargo.toml paths. Each gets cargo test on the
+          locked dependencies. Name the pyo3-free crates here; a binding
+          crate is clippy-only and is tested through pytest.
         required: false
         type: string
         default: ''
@@ -147,7 +147,8 @@ jobs:
       - name: Python for PyO3 build scripts
         run: |
           uv python install "$UV_PYTHON"
-          echo "PYO3_PYTHON=$(uv python find --no-project "$UV_PYTHON")" >> "$GITHUB_ENV"
+          py=$(uv python find --no-project "$UV_PYTHON")
+          echo "PYO3_PYTHON=$py" >> "$GITHUB_ENV"
 
       - name: Cargo workspaces for the cache (GitHub-hosted)
         id: cache-ws
