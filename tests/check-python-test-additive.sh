@@ -9,7 +9,8 @@
 #       runner.environment and the one NATIVE_PACKAGE line (and env key) in
 #       `uv sync (locked)`
 #   (3) the gated steps sit where they belong, each with its gate
-#   (4) the job id, job env, runs-on and timeout-minutes are unchanged
+#   (4) the job id, job env, runs-on and timeout-minutes are unchanged, and so is
+#       every workflow-level key other than jobs and on.workflow_call.inputs
 # The next change to python-test.yml rebaselines BASELINE to its own pre-change
 # commit, or retires this check.
 # shellcheck source=/dev/null
@@ -35,12 +36,6 @@ import yaml
 old_path, new_path, rust_path = sys.argv[1:4]
 
 
-def load(path):
-    with open(path, encoding="utf-8") as f:
-        return yaml.safe_load(f)
-
-
-old_doc, new_doc, rust_doc = load(old_path), load(new_path), load(rust_path)
 failures = []
 
 
@@ -48,10 +43,35 @@ def fail(n, msg):
     failures.append(f"({n}) {msg}")
 
 
-def inputs(doc):
-    # PyYAML reads the bare `on:` key as boolean True (YAML 1.1).
-    on = doc.get(True, doc.get("on"))
-    return on["workflow_call"]["inputs"]
+def load(path):
+    """The parsed file, or None when it is missing."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return yaml.safe_load(f)
+    except FileNotFoundError:
+        return None
+
+
+old_doc, new_doc, rust_doc = load(old_path), load(new_path), load(rust_path)
+if not isinstance(old_doc, dict) or not isinstance(new_doc, dict):
+    print("(4) python-test.yml is missing or not a mapping")
+    sys.exit(1)
+
+# PyYAML reads the bare `on:` key as boolean True (YAML 1.1).
+ON = True if True in new_doc or True in old_doc else "on"
+
+
+def workflow_call(doc, label):
+    """The doc's on.workflow_call mapping; a named failure and {} when it has none."""
+    on = doc.get(ON)
+    if not isinstance(on, dict) or not isinstance(on.get("workflow_call"), dict):
+        fail(1, f"{label} has no on.workflow_call")
+        return {}
+    return on["workflow_call"]
+
+
+old_wc = workflow_call(old_doc, "baseline python-test.yml")
+new_wc = workflow_call(new_doc, "python-test.yml")
 
 
 NEW_INPUTS = {"native-package", "native-module"}
@@ -61,7 +81,7 @@ PACKAGE_GATE = "${{ inputs.native-package != '' }}"
 MODULE_GATE = "${{ inputs.native-module != '' }}"
 
 # (1) inputs
-old_in, new_in = inputs(old_doc), inputs(new_doc)
+old_in, new_in = old_wc.get("inputs") or {}, new_wc.get("inputs") or {}
 for key, spec in old_in.items():
     if key not in new_in:
         fail(1, f"input {key!r} removed")
@@ -75,8 +95,27 @@ for key in sorted(NEW_INPUTS & added):
     if spec.get("type") != "string" or spec.get("default") != "":
         fail(1, f"input {key!r} must be type string, default '': got {spec!r}")
 
+# (4) every workflow-level key but jobs and on.workflow_call.inputs: name, env,
+# defaults, permissions, concurrency, other triggers, workflow_call secrets/outputs
+def changed(path, old, new):
+    for key in sorted(set(old) | set(new), key=str):
+        if old.get(key) != new.get(key):
+            fail(4, f"workflow key {path}{key} changed")
+
+
+changed("", {k: v for k, v in old_doc.items() if k not in ("jobs", ON)},
+        {k: v for k, v in new_doc.items() if k not in ("jobs", ON)})
+old_on, new_on = old_doc.get(ON), new_doc.get(ON)
+if isinstance(old_on, dict) and isinstance(new_on, dict):
+    changed("on.", {k: v for k, v in old_on.items() if k != "workflow_call"},
+            {k: v for k, v in new_on.items() if k != "workflow_call"})
+elif old_on != new_on:
+    fail(4, "workflow key on changed")
+changed("on.workflow_call.", {k: v for k, v in old_wc.items() if k != "inputs"},
+        {k: v for k, v in new_wc.items() if k != "inputs"})
+
 # (4) job id, env, runs-on, timeout-minutes (every job key but steps)
-old_jobs, new_jobs = old_doc["jobs"], new_doc["jobs"]
+old_jobs, new_jobs = old_doc.get("jobs") or {}, new_doc.get("jobs") or {}
 if list(old_jobs) != ["test"] or list(new_jobs) != ["test"]:
     fail(4, f"job ids: old {list(old_jobs)}, new {list(new_jobs)}, expected ['test']")
 old_job, new_job = old_jobs.get("test", {}), new_jobs.get("test", {})
@@ -166,18 +205,28 @@ for before, between, after in PLACES:
         fail(3, f"between {before!r} and {after!r}: {names[i + 1:j]}, expected {between}")
 
 by_name = {s.get("name"): s for s in new_steps}
-rust_steps = {s.get("name"): s for s in rust_doc["jobs"]["python"]["steps"]}
-for name in ("Locate this workflow's commit", "Check out the shared scripts"):
-    mine = {k: v for k, v in by_name.get(name, {}).items() if k != "if"}
-    if mine != rust_steps.get(name):
-        fail(3, f"{name!r} differs from rust-pyo3.yml's copy")
+if rust_doc is None:
+    fail(3, "rust-pyo3.yml is missing")
+else:
+    rust_python = ((rust_doc.get("jobs") or {}) if isinstance(rust_doc, dict) else {}).get("python")
+    if not isinstance(rust_python, dict):
+        fail(3, "rust-pyo3.yml has no python job")
+    else:
+        rust_steps = {s.get("name"): s for s in rust_python.get("steps") or []}
+        for name in ("Locate this workflow's commit", "Check out the shared scripts"):
+            mine = {k: v for k, v in by_name.get(name, {}).items() if k != "if"}
+            if mine != rust_steps.get(name):
+                fail(3, f"{name!r} differs from rust-pyo3.yml's copy")
 rust = by_name.get("Set up Rust", {})
 if rust.get("run") != "bash .kayghd-ci/.github/scripts/setup-rust.sh" or "env" in rust:
     fail(3, f"Set up Rust must run setup-rust.sh with no env: {rust!r}")
-build_env = str(by_name.get("Native build env", {}).get("run", ""))
-for line in ("MATURIN_PEP517_ARGS=--locked", "MATURIN_NO_INSTALL_RUST=1"):
-    if line not in build_env or "$GITHUB_ENV" not in build_env:
-        fail(3, f"Native build env must append {line} to $GITHUB_ENV")
+build_env = by_name.get("Native build env", {}).get("run")
+want_build_env = (
+    'echo "MATURIN_PEP517_ARGS=--locked" >> "$GITHUB_ENV"\n'
+    'echo "MATURIN_NO_INSTALL_RUST=1" >> "$GITHUB_ENV"\n'
+)
+if build_env != want_build_env:
+    fail(3, f"Native build env run must be exactly {want_build_env!r}: got {build_env!r}")
 imp = by_name.get("Import the native module", {})
 want_imp = 'bash .kayghd-ci/.github/scripts/import-check.sh .venv/bin/python "$NATIVE_MODULE"'
 if imp.get("run") != want_imp or imp.get("env") != {"NATIVE_MODULE": "${{ inputs.native-module }}"}:
