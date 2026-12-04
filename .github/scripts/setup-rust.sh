@@ -8,11 +8,8 @@ set -euo pipefail
 
 # A bump changes both lines in one reviewed commit; copy the value from the matching
 # rustup-init .sha256 file.
-# shellcheck disable=SC2034  # used by the self-hosted install
 RUSTUP_VERSION=1.29.3
-# shellcheck disable=SC2034  # used by the self-hosted install
 RUSTUP_INIT_SHA256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
-# shellcheck disable=SC2034  # used by the self-hosted install
 TARGET=x86_64-unknown-linux-gnu
 
 die() {
@@ -53,6 +50,34 @@ case "${RUNNER_ENVIRONMENT:-}" in
     if [[ -z "${RUNNER_TOOL_CACHE:-}" || "$RUNNER_TOOL_CACHE" != /* ]]; then
       die "RUNNER_TOOL_CACHE is unset: setup-rust keeps the toolchain under the runner's own tool cache"
     fi
+    # one home per runner: a runner runs one job at a time, so each home has one writer
+    base="$RUNNER_TOOL_CACHE/rust"
+    export RUSTUP_HOME="$base/rustup"
+    export CARGO_HOME="$base/cargo"
+    {
+      echo "RUSTUP_HOME=$RUSTUP_HOME"
+      echo "CARGO_HOME=$CARGO_HOME"
+    } >>"$GITHUB_ENV"
+    echo "$CARGO_HOME/bin" >>"$GITHUB_PATH"
+    export PATH="$CARGO_HOME/bin:$PATH"
+    present=""
+    if [[ -x "$CARGO_HOME/bin/rustup" ]]; then
+      present=$("$CARGO_HOME/bin/rustup" --version | cut -d' ' -f2)
+    fi
+    if [[ "$present" == "$RUSTUP_VERSION" ]]; then
+      echo "rustup present: $present"
+    else
+      # absent, or another version after a pin bump: rustup-init refuses an existing
+      # install, so start from an empty base
+      rm -rf "$base"
+      curl -fsSL --retry 3 -o "$RUNNER_TEMP/rustup-init" \
+        "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/$TARGET/rustup-init"
+      echo "$RUSTUP_INIT_SHA256  $RUNNER_TEMP/rustup-init" | sha256sum -c -
+      chmod +x "$RUNNER_TEMP/rustup-init"
+      "$RUNNER_TEMP/rustup-init" -y --no-modify-path --default-toolchain none --profile minimal
+      # the pinned rustup never replaces itself
+      rustup set auto-self-update disable
+    fi
     ;;
   github-hosted)
     command -v rustup >/dev/null 2>&1 || die "rustup is not on PATH on this GitHub-hosted image"
@@ -64,6 +89,14 @@ esac
 
 # install what the toolchain file names
 rustup toolchain install
+
+# self-hosted: keep one toolchain per runner home. The grep may select nothing (only the
+# active toolchain exists) and exit 1, which pipefail must not turn into a failure.
+if [[ "$RUNNER_ENVIRONMENT" == self-hosted ]]; then
+  active=$(rustup show active-toolchain | cut -d' ' -f1)
+  rustup toolchain list | cut -d' ' -f1 | { grep -vxF "$active" || true; } |
+    xargs -r -n1 rustup toolchain uninstall
+fi
 
 # log what is active
 echo "RUSTUP_HOME=$(rustup show home)"

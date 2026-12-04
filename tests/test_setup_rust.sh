@@ -163,4 +163,93 @@ assert_eq 1 "$RC" "S9 exit"
 assert_contains "$OUT" "RUNNER_ENVIRONMENT 'x' is neither github-hosted nor self-hosted" "S9 message"
 teardown_sandbox
 
+# self-hosted baseline: its own tool cache under the sandbox; rustup_present drops the fake
+# rustup where the pinned install would have put it.
+selfhosted() {
+  baseline
+  export RUNNER_ENVIRONMENT=self-hosted
+  export RUNNER_TOOL_CACHE="$SANDBOX/tc"
+}
+
+rustup_present() {
+  mkdir -p "$SANDBOX/tc/rust/cargo/bin"
+  cp "$TESTS_DIR/fakebin/rustup" "$SANDBOX/tc/rust/cargo/bin/rustup"
+}
+
+PINNED_URL=https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/rustup-init
+
+# S6 self-hosted, rustup present
+selfhosted
+rustup_present
+run_setup
+assert_eq 0 "$RC" "S6 exit"
+ENV_TEXT=$(<"$GITHUB_ENV")
+assert_contains "$ENV_TEXT" "RUSTUP_HOME=$SANDBOX/tc/rust/rustup" "S6 RUSTUP_HOME in env file"
+assert_contains "$ENV_TEXT" "CARGO_HOME=$SANDBOX/tc/rust/cargo" "S6 CARGO_HOME in env file"
+assert_contains "$ENV_TEXT" "CARGO_PROFILE_DEV_DEBUG=0" "S6 dev debug"
+assert_contains "$ENV_TEXT" "CARGO_PROFILE_TEST_DEBUG=0" "S6 test debug"
+assert_contains "$ENV_TEXT" "CARGO_INCREMENTAL=0" "S6 incremental"
+assert_eq "$SANDBOX/tc/rust/cargo/bin" "$(<"$GITHUB_PATH")" "S6 GITHUB_PATH"
+assert_contains "$OUT" "rustup present: 1.29.3" "S6 present line"
+assert_contains "$OUT" "RUSTUP_HOME=$SANDBOX/tc/rust/rustup" "S6 RUSTUP_HOME logged"
+CALLS=$(<"$CALLS_LOG")
+install_line=$(grep -nxF "rustup toolchain install" <<<"$CALLS" | head -n1 | cut -d: -f1)
+list_line=$(grep -nxF "rustup toolchain list" <<<"$CALLS" | head -n1 | cut -d: -f1)
+if [[ -z "$install_line" || -z "$list_line" || "$install_line" -ge "$list_line" ]]; then
+  fail "S6 install before list: install=[$install_line] list=[$list_line] in [$CALLS]"
+fi
+assert_not_contains "$CALLS" "curl" "S6 no download"
+assert_not_contains "$CALLS" "toolchain uninstall" "S6 nothing pruned"
+teardown_sandbox
+
+# S10 no rustup in the tool cache: the download is hash-checked and the stub never runs
+selfhosted
+run_setup
+assert_eq 1 "$RC" "S10 exit"
+assert_contains "$(<"$CALLS_LOG")" "curl" "S10 curl called"
+assert_contains "$(<"$CALLS_LOG")" "$PINNED_URL" "S10 pinned URL"
+if [[ -e "$SANDBOX/tc/rust/cargo/bin/rustup" ]]; then
+  fail "S10 the downloaded stub ran despite the hash mismatch"
+fi
+assert_not_contains "$(<"$GITHUB_ENV")" "CARGO_PROFILE_" "S10 no CARGO_PROFILE_ line"
+teardown_sandbox
+
+# S11 pin bump: another rustup version clears the home and downloads the pinned one
+selfhosted
+rustup_present
+mkdir -p "$SANDBOX/tc/rust/cargo/registry"
+touch "$SANDBOX/tc/rust/cargo/registry/marker"
+FAKE_RUSTUP_VERSION=1.28.0 run_setup
+assert_eq 1 "$RC" "S11 exit"
+if [[ -e "$SANDBOX/tc/rust/cargo/registry/marker" ]]; then
+  fail "S11 the old home was not removed"
+fi
+assert_contains "$(<"$CALLS_LOG")" "$PINNED_URL" "S11 pinned URL"
+assert_not_contains "$OUT" "rustup present" "S11 not reported present"
+teardown_sandbox
+
+# S12 prune: every toolchain but the active one goes
+selfhosted
+rustup_present
+FAKE_TOOLCHAINS=$'1.100.1-x86_64-unknown-linux-gnu\nstale-old' run_setup
+assert_eq 0 "$RC" "S12 exit"
+CALLS=$(<"$CALLS_LOG")
+if ! grep -qxF "rustup toolchain uninstall stale-old" <<<"$CALLS"; then
+  fail "S12 stale-old not uninstalled: [$CALLS]"
+fi
+assert_not_contains "$CALLS" "uninstall 1.100.1" "S12 active kept"
+teardown_sandbox
+
+# S12b the list marks the active line; only the name column is compared
+selfhosted
+rustup_present
+FAKE_TOOLCHAINS=$'1.100.1-x86_64-unknown-linux-gnu (active, default)\nstale-old' run_setup
+assert_eq 0 "$RC" "S12b exit"
+CALLS=$(<"$CALLS_LOG")
+if ! grep -qxF "rustup toolchain uninstall stale-old" <<<"$CALLS"; then
+  fail "S12b stale-old not uninstalled: [$CALLS]"
+fi
+assert_not_contains "$CALLS" "uninstall 1.100.1" "S12b active kept"
+teardown_sandbox
+
 finish
