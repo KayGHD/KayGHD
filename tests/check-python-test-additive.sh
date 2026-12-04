@@ -119,17 +119,20 @@ def expected_new(old):
 
 
 if len(ungated) != len(old_steps):
+    # A pairwise diff after an added or dropped step would only repeat the shift.
     fail(
         2,
         f"{len(ungated)} ungated steps, baseline has {len(old_steps)}: "
-        f"{[s.get('name', s.get('uses')) for s in ungated]}",
+        f"{[s.get('name', s.get('uses')) for s in ungated]} vs "
+        f"{[s.get('name', s.get('uses')) for s in old_steps]}",
     )
-for i, (old, new) in enumerate(zip(old_steps, ungated)):
-    want = expected_new(old)
-    label = old.get("name", old.get("uses"))
-    for key in sorted(set(want) | set(new)):
-        if want.get(key) != new.get(key):
-            fail(2, f"step {i} {label!r} key {key!r}: expected {want.get(key)!r}, got {new.get(key)!r}")
+else:
+    for i, (old, new) in enumerate(zip(old_steps, ungated)):
+        want = expected_new(old)
+        label = old.get("name", old.get("uses"))
+        for key in sorted(set(want) | set(new)):
+            if want.get(key) != new.get(key):
+                fail(2, f"step {i} {label!r} key {key!r}: expected {want.get(key)!r}, got {new.get(key)!r}")
 
 # (3) the gated steps: names, gates, places
 names = [s.get("name", s.get("uses")) for s in new_steps]
