@@ -131,9 +131,7 @@ assert_not_contains "$ENV_TEXT" "RUSTUP_HOME=" "S8 no RUSTUP_HOME in env file"
 assert_not_contains "$ENV_TEXT" "CARGO_HOME=" "S8 no CARGO_HOME in env file"
 assert_eq "" "$(<"$GITHUB_PATH")" "S8 GITHUB_PATH empty"
 CALLS=$(<"$CALLS_LOG")
-if ! grep -qxF "rustup toolchain install" <<<"$CALLS"; then
-  fail "S8 toolchain install not called exactly: [$CALLS]"
-fi
+assert_call_line "$CALLS" "rustup toolchain install" "S8 toolchain install not called exactly"
 assert_not_contains "$CALLS" "toolchain list" "S8 no toolchain list"
 assert_not_contains "$CALLS" "toolchain uninstall" "S8 no prune"
 assert_contains "$OUT" "RUSTUP_HOME=" "S8 RUSTUP_HOME logged"
@@ -244,28 +242,22 @@ assert_contains "$(<"$CALLS_LOG")" "$PINNED_URL" "S11b pinned URL"
 assert_contains "$OUT" "FAILED" "S11b failure came from sha256sum"
 teardown_sandbox
 
-# S12 prune: every toolchain but the active one goes
-selfhosted
-rustup_present
-FAKE_TOOLCHAINS=$'1.100.1-x86_64-unknown-linux-gnu\nstale-old' run_setup
-assert_eq 0 "$RC" "S12 exit"
-CALLS=$(<"$CALLS_LOG")
-if ! grep -qxF "rustup toolchain uninstall stale-old" <<<"$CALLS"; then
-  fail "S12 stale-old not uninstalled: [$CALLS]"
-fi
-assert_not_contains "$CALLS" "uninstall 1.100.1" "S12 active kept"
-teardown_sandbox
-
-# S12b the list marks the active line; only the name column is compared
-selfhosted
-rustup_present
-FAKE_TOOLCHAINS=$'1.100.1-x86_64-unknown-linux-gnu (active, default)\nstale-old' run_setup
-assert_eq 0 "$RC" "S12b exit"
-CALLS=$(<"$CALLS_LOG")
-if ! grep -qxF "rustup toolchain uninstall stale-old" <<<"$CALLS"; then
-  fail "S12b stale-old not uninstalled: [$CALLS]"
-fi
-assert_not_contains "$CALLS" "uninstall 1.100.1" "S12b active kept"
-teardown_sandbox
+# S12 prune: every toolchain but the active one goes. S12b: the list marks the active line;
+# only the name column is compared.
+for case in S12 S12b; do
+  selfhosted
+  rustup_present
+  if [[ "$case" == S12 ]]; then
+    toolchains=$'1.100.1-x86_64-unknown-linux-gnu\nstale-old'
+  else
+    toolchains=$'1.100.1-x86_64-unknown-linux-gnu (active, default)\nstale-old'
+  fi
+  FAKE_TOOLCHAINS=$toolchains run_setup
+  assert_eq 0 "$RC" "$case exit"
+  CALLS=$(<"$CALLS_LOG")
+  assert_call_line "$CALLS" "rustup toolchain uninstall stale-old" "$case stale-old not uninstalled"
+  assert_not_contains "$CALLS" "uninstall 1.100.1" "$case active kept"
+  teardown_sandbox
+done
 
 finish

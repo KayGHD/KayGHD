@@ -43,6 +43,16 @@ def fail(n, msg):
     failures.append(f"({n}) {msg}")
 
 
+def without(d, *keys):
+    """The mapping d minus the given keys."""
+    return {k: v for k, v in d.items() if k not in keys}
+
+
+def label(s):
+    """A step's name, or its uses when it has none."""
+    return s.get("name", s.get("uses"))
+
+
 def load(path):
     """The parsed file, or None when it is missing."""
     try:
@@ -106,16 +116,13 @@ def changed(path, old, new):
             fail(4, f"workflow key {path}{key} changed")
 
 
-changed("", {k: v for k, v in old_doc.items() if k not in ("jobs", ON)},
-        {k: v for k, v in new_doc.items() if k not in ("jobs", ON)})
+changed("", without(old_doc, "jobs", ON), without(new_doc, "jobs", ON))
 old_on, new_on = old_doc.get(ON), new_doc.get(ON)
 if isinstance(old_on, dict) and isinstance(new_on, dict):
-    changed("on.", {k: v for k, v in old_on.items() if k != "workflow_call"},
-            {k: v for k, v in new_on.items() if k != "workflow_call"})
+    changed("on.", without(old_on, "workflow_call"), without(new_on, "workflow_call"))
 elif old_on != new_on:
     fail(4, "workflow key on changed")
-changed("on.workflow_call.", {k: v for k, v in old_wc.items() if k != "inputs"},
-        {k: v for k, v in new_wc.items() if k != "inputs"})
+changed("on.workflow_call.", without(old_wc, "inputs"), without(new_wc, "inputs"))
 
 # (4) job id, env, runs-on, timeout-minutes (every job key but steps)
 old_jobs, new_jobs = old_doc.get("jobs") or {}, new_doc.get("jobs") or {}
@@ -171,13 +178,13 @@ if len(ungated) != len(old_steps):
 else:
     for i, (old, new) in enumerate(zip(old_steps, ungated)):
         want = expected_new(old)
-        label = old.get("name", old.get("uses"))
+        step_label = label(old)
         for key in sorted(set(want) | set(new)):
             if want.get(key) != new.get(key):
-                fail(2, f"step {i} {label!r} key {key!r}: expected {want.get(key)!r}, got {new.get(key)!r}")
+                fail(2, f"step {i} {step_label!r} key {key!r}: expected {want.get(key)!r}, got {new.get(key)!r}")
 
 # (3) the gated steps: names, gates, places
-names = [s.get("name", s.get("uses")) for s in new_steps]
+names = [label(s) for s in new_steps]
 gated = [s for s in new_steps if NATIVE_GATE in str(s.get("if", ""))]
 GATED = [
     ("Locate this workflow's commit", EITHER_GATE),

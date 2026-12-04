@@ -47,7 +47,7 @@ fi
 # runner environment
 case "${RUNNER_ENVIRONMENT:-}" in
   self-hosted)
-    if [[ -z "${RUNNER_TOOL_CACHE:-}" || "$RUNNER_TOOL_CACHE" != /* ]]; then
+    if [[ "${RUNNER_TOOL_CACHE:-}" != /* ]]; then
       die "RUNNER_TOOL_CACHE is unset: setup-rust keeps the toolchain under the runner's own tool cache"
     fi
     # one home per runner: a runner runs one job at a time, so each home has one writer

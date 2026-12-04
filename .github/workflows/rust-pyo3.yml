@@ -90,6 +90,10 @@ on:
         type: number
         default: 60
 
+env:
+  UV_PYTHON: ${{ inputs.python-version }}
+  UV_PYTHON_PREFERENCE: only-managed
+
 defaults:
   run:
     shell: bash
@@ -98,9 +102,6 @@ jobs:
   rust:
     runs-on: ${{ fromJSON(inputs.rust-runs-on || inputs.runs-on) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
-    env:
-      UV_PYTHON: ${{ inputs.python-version }}
-      UV_PYTHON_PREFERENCE: only-managed
     steps:
       - uses: actions/checkout@v7
 
@@ -189,8 +190,6 @@ jobs:
     runs-on: ${{ fromJSON(inputs.python-runs-on || inputs.runs-on) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     env:
-      UV_PYTHON: ${{ inputs.python-version }}
-      UV_PYTHON_PREFERENCE: only-managed
       # --locked reaches cargo through this variable. Without cargo on PATH the
       # build hook fails instead of installing an unpinned Rust.
       MATURIN_PEP517_ARGS: --locked

@@ -56,6 +56,11 @@ assert_not_contains() {
   [[ "$1" != *"$2"* ]] || fail "$3: [$2] unexpectedly found"
 }
 
+assert_call_line() {
+  # assert_call_line CALLS LINE MESSAGE: LINE is one whole line of the CALLS_LOG content
+  grep -qxF -- "$2" <<<"$1" || fail "$3: [$1]"
+}
+
 # run_capture CMD... : runs CMD, sets $OUT (stdout+stderr) and $RC.
 run_capture() {
   OUT=$("$@" 2>&1)
