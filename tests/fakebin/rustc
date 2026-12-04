@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Fake rustc: appends "rustc <argv>" to $CALLS_LOG; `-Vv` prints a version block.
+echo "rustc $*" >>"$CALLS_LOG"
+if [[ "${1:-}" == "-Vv" ]]; then
+  echo "rustc 1.100.1 (fake)"
+  echo "release: 1.100.1"
+fi
+exit 0

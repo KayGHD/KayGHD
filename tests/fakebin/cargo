@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Fake cargo: appends "cargo <argv>" to $CALLS_LOG. `-V` prints a version line. `metadata`
+# prints {"workspace_root","target_directory"} for its --manifest-path M: the root is the
+# content of $(dirname M)/.fake-ws-root (cwd-relative) when present, else $(dirname M),
+# made absolute. Exits $FAKE_CARGO_FAIL_RC when M equals $FAKE_CARGO_FAIL_MANIFEST.
+echo "cargo $*" >>"$CALLS_LOG"
+
+manifest=""
+prev=""
+for arg in "$@"; do
+  if [[ "$prev" == "--manifest-path" ]]; then manifest=$arg; fi
+  prev=$arg
+done
+
+if [[ -n "$manifest" && "$manifest" == "${FAKE_CARGO_FAIL_MANIFEST:-}" ]]; then
+  exit "${FAKE_CARGO_FAIL_RC:-1}"
+fi
+
+case "${1:-}" in
+  -V) echo "cargo 1.100.1 (fake)" ;;
+  metadata)
+    dir=$(dirname "$manifest")
+    if [[ -f "$dir/.fake-ws-root" ]]; then dir=$(<"$dir/.fake-ws-root"); fi
+    root=$(cd "$dir" && pwd)
+    printf '{"workspace_root":"%s","target_directory":"%s/target"}\n' "$root" "$root"
+    ;;
+esac
+exit 0

@@ -1,0 +1,76 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2034  # REPO_DIR, OUT, RC are read by the sourcing test files
+# Shared helpers for the shell test suite, sourced by tests/test_*.sh. Every tool the
+# scripts under test call is replaced by a fake in tests/fakebin/ that appends its argv
+# to $CALLS_LOG.
+
+set -uo pipefail
+
+TESTS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+REPO_DIR=$(cd "$TESTS_DIR/.." && pwd)
+FAILURES=0
+ORIG_PATH=${ORIG_PATH:-$PATH}
+
+# setup_sandbox: a fresh $SANDBOX with cwd $SANDBOX/ws, the GitHub file-command files,
+# a RUNNER_TEMP directory and a fakebin-first PATH, per test case.
+setup_sandbox() {
+  SANDBOX=$(mktemp -d)
+  mkdir -p "$SANDBOX/ws" "$SANDBOX/runner-temp"
+  cd "$SANDBOX/ws" || exit 1
+  export CALLS_LOG="$SANDBOX/calls.log"
+  export GITHUB_ENV="$SANDBOX/github-env"
+  export GITHUB_PATH="$SANDBOX/github-path"
+  export GITHUB_OUTPUT="$SANDBOX/github-output"
+  export RUNNER_TEMP="$SANDBOX/runner-temp"
+  : >"$CALLS_LOG"
+  : >"$GITHUB_ENV"
+  : >"$GITHUB_PATH"
+  : >"$GITHUB_OUTPUT"
+  export PATH="$TESTS_DIR/fakebin:$ORIG_PATH"
+  # a fresh sandbox scripts no fake: clear every FAKE_* left by a previous case
+  unset "${!FAKE_@}"
+}
+
+teardown_sandbox() {
+  cd "$TESTS_DIR" || exit 1
+  rm -rf "$SANDBOX"
+}
+
+fail() {
+  echo "FAIL: $*" >&2
+  FAILURES=$((FAILURES + 1))
+}
+
+assert_eq() {
+  # assert_eq EXPECTED ACTUAL MESSAGE
+  [[ "$1" == "$2" ]] || fail "$3: expected [$1], got [$2]"
+}
+
+assert_contains() {
+  # assert_contains HAYSTACK NEEDLE MESSAGE
+  [[ "$1" == *"$2"* ]] || fail "$3: [$2] not found in [$1]"
+}
+
+assert_not_contains() {
+  # assert_not_contains HAYSTACK NEEDLE MESSAGE
+  [[ "$1" != *"$2"* ]] || fail "$3: [$2] unexpectedly found"
+}
+
+assert_call_line() {
+  # assert_call_line CALLS LINE MESSAGE: LINE is one whole line of the CALLS_LOG content
+  grep -qxF -- "$2" <<<"$1" || fail "$3: [$1]"
+}
+
+# run_capture CMD... : runs CMD, sets $OUT (stdout+stderr) and $RC.
+run_capture() {
+  OUT=$("$@" 2>&1)
+  RC=$?
+}
+
+finish() {
+  if ((FAILURES > 0)); then
+    echo "$(basename "$0"): $FAILURES failure(s)" >&2
+    exit 1
+  fi
+  echo "$(basename "$0"): ok"
+}
