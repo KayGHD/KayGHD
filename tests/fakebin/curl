@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Fake curl: appends "curl <argv>" to $CALLS_LOG and writes $FAKE_DOWNLOAD to its -o path.
+# The default content is a shell stub that stands in for rustup-init by copying the fake
+# rustup to $CARGO_HOME/bin/rustup.
+echo "curl $*" >>"$CALLS_LOG"
+
+out=""
+prev=""
+for arg in "$@"; do
+  if [[ "$prev" == "-o" ]]; then out=$arg; fi
+  prev=$arg
+done
+[[ -n "$out" ]] || exit 0
+
+if [[ -n "${FAKE_DOWNLOAD+x}" ]]; then
+  printf '%s\n' "$FAKE_DOWNLOAD" >"$out"
+else
+  cat >"$out" <<STUB
+#!/bin/sh
+mkdir -p "\$CARGO_HOME/bin"
+cp "$(dirname "${BASH_SOURCE[0]}")/rustup" "\$CARGO_HOME/bin/rustup"
+STUB
+fi
+exit 0

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Fake rustup: appends "rustup <argv>" to $CALLS_LOG. `--version` prints
+# $FAKE_RUSTUP_VERSION (default 1.29.3); `show home` prints $RUSTUP_HOME (default
+# $HOME/.rustup); `show active-toolchain` prints the pinned toolchain as overridden by the
+# cwd's rust-toolchain.toml; `toolchain list` prints $FAKE_TOOLCHAINS (default the active
+# toolchain alone). Everything else exits 0.
+echo "rustup $*" >>"$CALLS_LOG"
+
+active="1.100.1-x86_64-unknown-linux-gnu"
+case "${1:-} ${2:-}" in
+  "--version ") echo "rustup ${FAKE_RUSTUP_VERSION:-1.29.3} (fake)" ;;
+  "show home") echo "${RUSTUP_HOME:-$HOME/.rustup}" ;;
+  "show active-toolchain") echo "$active (overridden by '$PWD/rust-toolchain.toml')" ;;
+  "toolchain list") echo "${FAKE_TOOLCHAINS:-$active}" ;;
+esac
+exit 0
