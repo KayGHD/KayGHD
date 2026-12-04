@@ -183,3 +183,126 @@ jobs:
         env:
           MANIFESTS: ${{ inputs.test-manifests }}
         run: bash .kayghd-ci/.github/scripts/cargo-each.sh test --locked
+
+  python:
+    if: ${{ inputs.python-project != '' }}
+    runs-on: ${{ fromJSON(inputs.python-runs-on || inputs.runs-on) }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    env:
+      UV_PYTHON: ${{ inputs.python-version }}
+      UV_PYTHON_PREFERENCE: only-managed
+      # --locked reaches cargo through this variable. Without cargo on PATH the
+      # build hook fails instead of installing an unpinned Rust.
+      MATURIN_PEP517_ARGS: --locked
+      MATURIN_NO_INSTALL_RUST: '1'
+    steps:
+      - uses: actions/checkout@v7
+
+      # The scripts below must come from the same commit as this workflow, whatever
+      # ref the caller pinned. An empty or malformed value fails here, before any
+      # checkout of the wrong revision.
+      - name: Locate this workflow's commit
+        env:
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+        run: |
+          if [[ -z "$WF_REPO" || ! "$WF_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::job.workflow_repository='$WF_REPO' job.workflow_sha='$WF_SHA': this workflow needs a runner that provides both"
+            exit 1
+          fi
+          echo "shared scripts: $WF_REPO@$WF_SHA"
+
+      - name: Check out the shared scripts
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .kayghd-ci
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      # maturin's build and any cargo a caller's tests run use the pinned toolchain.
+      - name: Set up Rust
+        env:
+          CARGO_DEBUG: ${{ inputs.cargo-debug }}
+        run: bash .kayghd-ci/.github/scripts/setup-rust.sh
+
+      # The python project's pyproject.toml always matches the cache glob.
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: ${{ runner.environment != 'self-hosted' }}
+          cache-dependency-glob: '**/pyproject.toml'
+
+      - name: Persistent uv cache (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: echo "UV_CACHE_DIR=$HOME/.cache/uv" >> "$GITHUB_ENV"
+
+      - name: Set up Python
+        run: uv python install "$UV_PYTHON"
+
+      # --reinstall-package keeps a persistent uv cache from serving a wheel
+      # built from older Rust source.
+      - name: Build and install
+        env:
+          PYTHON_INSTALL: ${{ inputs.python-install }}
+          PYTHON_PROJECT: ${{ inputs.python-project }}
+          PYTHON_EXTRAS: ${{ inputs.python-extras }}
+        run: |
+          if [[ "$PYTHON_INSTALL" == "sync" ]]; then
+            echo "::error::python-install: sync is not supported; a uv-locked project calls python-test.yml with native-package"
+            exit 1
+          fi
+          if [[ "$PYTHON_INSTALL" != "pip" ]]; then
+            echo "::error::python-install '$PYTHON_INSTALL' is not supported: use pip"
+            exit 1
+          fi
+          proj=${PYTHON_PROJECT%/}
+          if [[ ! -f "$proj/pyproject.toml" ]]; then
+            echo "::error::python-project '$proj' has no pyproject.toml"
+            exit 1
+          fi
+          uv venv .venv
+          if ! .venv/bin/python -c 'import tomllib' 2>/dev/null; then
+            echo "::error::python-version must be 3.11 or later"
+            exit 1
+          fi
+          mapfile -t meta < <(.venv/bin/python -c '
+          import sys, tomllib
+          with open(sys.argv[1], "rb") as f:
+              d = tomllib.load(f)
+          print(d.get("build-system", {}).get("build-backend", ""))
+          print(d.get("project", {}).get("name", ""))
+          ' "$proj/pyproject.toml")
+          backend=${meta[0]}
+          name=${meta[1]}
+          if [[ "$backend" != "maturin" ]]; then
+            echo "::error::python-project '$proj' is not a maturin project (build-backend '$backend')"
+            exit 1
+          fi
+          extras=()
+          IFS=',' read -ra parts <<<"$PYTHON_EXTRAS"
+          for e in "${parts[@]}"; do
+            e=$(echo "$e" | xargs)
+            [[ -n "$e" ]] && extras+=("$e")
+          done
+          spec="./$proj"
+          if (( ${#extras[@]} > 0 )); then
+            spec+="[$(IFS=,; echo "${extras[*]}")]"
+          fi
+          echo "uv pip install --reinstall-package $name $spec"
+          uv pip install --python .venv/bin/python --reinstall-package "$name" "$spec"
+
+      - name: Import the native module
+        if: ${{ inputs.native-module != '' }}
+        env:
+          NATIVE_MODULE: ${{ inputs.native-module }}
+        run: bash .kayghd-ci/.github/scripts/import-check.sh .venv/bin/python "$NATIVE_MODULE"
+
+      - name: pytest
+        run: |
+          if [[ ! -x .venv/bin/pytest ]]; then
+            echo "::error::pytest is not installed in the job venv: add it to the extras named in python-extras"
+            exit 1
+          fi
+          .venv/bin/pytest ${{ inputs.pytest-args }}
