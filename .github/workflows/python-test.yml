@@ -64,6 +64,15 @@ on:
         required: false
         type: number
         default: 30
+      gpu-lock-vram-mb:
+        description: >
+          With gpu-lock, the VRAM in whole MB the job needs: the host's VRAM broker
+          frees only that much and keeps its other residents, instead of clearing the
+          card. Empty (the default) takes the whole card. A job that uses more falls
+          back to the whole card; it is never killed.
+        required: false
+        type: string
+        default: ''
       timeout-minutes:
         description: >
           Job timeout. With gpu-lock it must exceed gpu-lock-wait-minutes and
@@ -112,14 +121,21 @@ jobs:
       UV_PYTHON: ${{ inputs.python-version }}
       UV_PYTHON_PREFERENCE: only-managed
     steps:
-      # Fails before any work when the lock wait is below its floor or the job
-      # timeout leaves no time beyond it. Callers without gpu-lock are not checked.
-      - name: Check GPU lock timing
-        if: ${{ inputs.gpu-lock }}
+      # Fails before any work when the lock wait is below its floor, the job timeout
+      # leaves no time beyond it, or gpu-lock-vram-mb is malformed or set without
+      # gpu-lock. Callers with neither gpu-lock nor gpu-lock-vram-mb are not checked.
+      - name: Check GPU lock inputs
+        if: ${{ inputs.gpu-lock || inputs.gpu-lock-vram-mb != '' }}
         env:
+          GPU_LOCK: ${{ inputs.gpu-lock }}
+          VRAM_MB: ${{ inputs.gpu-lock-vram-mb }}
           WAIT_MIN: ${{ inputs.gpu-lock-wait-minutes }}
           TIMEOUT_MIN: ${{ inputs.timeout-minutes }}
         run: |
+          if [[ -n "$VRAM_MB" && "$GPU_LOCK" != true ]]; then
+            echo "::error::gpu-lock-vram-mb is set ($VRAM_MB) but gpu-lock is not true: a sized ticket needs the GPU lock"
+            exit 1
+          fi
           if [[ ! "$WAIT_MIN" =~ ^[0-9]+$ ]] || [[ $((10#$WAIT_MIN)) -lt 30 ]]; then
             echo "::error::gpu-lock-wait-minutes is $WAIT_MIN: it must be a whole number of minutes, at least 30"
             exit 1
@@ -128,7 +144,15 @@ jobs:
             echo "::error::timeout-minutes ($TIMEOUT_MIN) must be greater than gpu-lock-wait-minutes ($WAIT_MIN), and also cover the suite and any runner hold before the first step"
             exit 1
           fi
-          echo "GPU lock wait up to $WAIT_MIN min, job timeout $TIMEOUT_MIN min"
+          if [[ -n "$VRAM_MB" && ! "$VRAM_MB" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::gpu-lock-vram-mb is $VRAM_MB: it must be a whole number of MB above 0, with no sign or leading zero"
+            exit 1
+          fi
+          msg="GPU lock wait up to $WAIT_MIN min, job timeout $TIMEOUT_MIN min"
+          if [[ -n "$VRAM_MB" ]]; then
+            msg="$msg, ticket $VRAM_MB MB"
+          fi
+          echo "$msg"
 
       - uses: actions/checkout@v7
 
@@ -305,6 +329,7 @@ jobs:
           COVERAGE: ${{ inputs.coverage }}
           GPU_LOCK: ${{ inputs.gpu-lock }}
           WAIT_MIN: ${{ inputs.gpu-lock-wait-minutes }}
+          VRAM_MB: ${{ inputs.gpu-lock-vram-mb }}
         run: |
           cov_args=()
           if [[ "$COVERAGE" == true ]]; then
@@ -325,8 +350,8 @@ jobs:
           # holds the lock between jobs hands it over only to a ticketed waiter, and a bare
           # flock would wait out the whole timeout behind it. The queue stamps our pid in the
           # lock, exports GPU_QUEUE_LOCK_HELD, keeps the locked fd from pytest, and exits 75
-          # on timeout. The host publishes the script; without it the run fails rather than
-          # take the lock blind.
+          # on timeout; a set gpu-lock-vram-mb sizes the ticket. The host publishes the
+          # script; without it the run fails rather than take the lock blind.
           Q=/opt/gpu-run-serialization/gpu_queue.sh
           if [[ ! -x "$Q" ]]; then
             echo "::error::$Q not found: gpu-lock: true needs the host's GPU queue script"
@@ -382,8 +407,12 @@ jobs:
             rm -f "$marker"
             exit "$1"
           }
+          q_opts=(-w $((10#$WAIT_MIN * 60)))
+          if [[ -n "$VRAM_MB" ]]; then
+            q_opts+=(--vram-mb "$VRAM_MB")
+          fi
           # shellcheck disable=SC2016  # the inner sh expands these
-          GPU_LOCK_MARKER="$marker" env --default-signal=INT,QUIT "$Q" run -w $((10#$WAIT_MIN * 60)) -- \
+          GPU_LOCK_MARKER="$marker" env --default-signal=INT,QUIT "$Q" run "${q_opts[@]}" -- \
             env "GPU_LOCK_JOB=$GITHUB_REPOSITORY/$GITHUB_JOB" sh -c \
             ': >"$GPU_LOCK_MARKER"; nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader; exec "$@"' sh \
             .venv/bin/pytest "${cov_args[@]}" ${{ inputs.pytest-args }} 0<&0 &
