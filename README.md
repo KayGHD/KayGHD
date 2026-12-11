@@ -62,7 +62,8 @@ workspaces of `check-manifests` and `test-manifests`, saving only on the default
 Each job caches under its own key. The `python` job's entry holds the release-profile
 build artifacts of those workspaces' dependencies (what maturin and the caller's tests
 compiled). The workspace crates themselves are rebuilt each run, since rust-cache never
-caches them.
+caches them. Under uv's isolated PEP 517 build the pyo3 crates are rebuilt each run too,
+since maturin hands cargo a fresh build-env interpreter every time.
 
 ### Self-hosted runners
 

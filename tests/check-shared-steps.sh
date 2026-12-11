@@ -40,12 +40,12 @@ def load(path):
     return doc if isinstance(doc, dict) else None
 
 
-def shared_steps(job, names=SHARED):
-    """The job's steps among `names`, by name, minus their `if` key."""
+def shared_steps(job, names=SHARED, drop=("if",)):
+    """The job's steps among `names`, by name, minus the keys in `drop` (default `if`)."""
     found = {}
     for step in job.get("steps") or []:
         if step.get("name") in names:
-            found[step["name"]] = {k: v for k, v in step.items() if k != "if"}
+            found[step["name"]] = {k: v for k, v in step.items() if k not in drop}
     return found
 
 
@@ -119,13 +119,8 @@ CACHE = "rust-cache (GitHub-hosted)"
 HOSTED_ONLY = "${{ runner.environment != 'self-hosted' }}"
 
 
-def raw_steps(job, names):
-    """The job's steps among `names`, by name, with every key."""
-    return {s["name"]: s for s in job.get("steps") or [] if s.get("name") in names}
-
-
-rust_cache = raw_steps(rust_jobs.get("rust") or {}, (CACHE_WS, CACHE))
-python_cache = raw_steps(rust_jobs.get("python") or {}, (CACHE_WS, CACHE))
+rust_cache = shared_steps(rust_jobs.get("rust") or {}, (CACHE_WS, CACHE), drop=())
+python_cache = shared_steps(rust_jobs.get("python") or {}, (CACHE_WS, CACHE), drop=())
 for name in (CACHE_WS, CACHE):
     if name not in rust_cache:
         failures.append(f"rust-pyo3.yml job 'rust' has no step {name!r}")
@@ -144,6 +139,11 @@ for name in (CACHE_WS, CACHE):
         )
 py_names = step_names(rust_jobs.get("python") or {})
 chain = ["Set up Rust", CACHE_WS, CACHE, "Build and install"]
+for n in chain:
+    if n not in py_names:
+        failures.append(
+            f"rust-pyo3.yml job 'python' has no step {n!r} to order the cache steps against"
+        )
 if all(n in py_names for n in chain):
     if [py_names.index(n) for n in chain] != sorted(py_names.index(n) for n in chain):
         failures.append(f"rust-pyo3.yml job 'python': steps must be ordered {chain!r}")
