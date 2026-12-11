@@ -8,6 +8,11 @@
 # before the install step (`uv sync (locked)` in python-test.yml, `Build and install`
 # in rust-pyo3.yml). No workflow-level or job-level env in rust-pyo3.yml sets a
 # MATURIN_ key.
+# In rust-pyo3.yml, job `python` carries the steps "Cargo workspaces for the cache
+# (GitHub-hosted)" and "rust-cache (GitHub-hosted)", each equal key for key, `if`
+# included, to the step of the same name in job `rust`, where both are skipped on
+# self-hosted runners. In job `python` both come after "Set up Rust", the workspaces
+# step before the rust-cache step, and both before "Build and install".
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -108,6 +113,40 @@ if py_native is not None and rust_native is not None and py_native != rust_nativ
     )
 check_order("python-test.yml job 'test'", py_jobs["test"], "uv sync (locked)")
 check_order("rust-pyo3.yml job 'python'", rust_jobs.get("python") or {}, "Build and install")
+
+CACHE_WS = "Cargo workspaces for the cache (GitHub-hosted)"
+CACHE = "rust-cache (GitHub-hosted)"
+HOSTED_ONLY = "${{ runner.environment != 'self-hosted' }}"
+
+
+def raw_steps(job, names):
+    """The job's steps among `names`, by name, with every key."""
+    return {s["name"]: s for s in job.get("steps") or [] if s.get("name") in names}
+
+
+rust_cache = raw_steps(rust_jobs.get("rust") or {}, (CACHE_WS, CACHE))
+python_cache = raw_steps(rust_jobs.get("python") or {}, (CACHE_WS, CACHE))
+for name in (CACHE_WS, CACHE):
+    if name not in rust_cache:
+        failures.append(f"rust-pyo3.yml job 'rust' has no step {name!r}")
+        continue
+    if rust_cache[name].get("if") != HOSTED_ONLY:
+        failures.append(
+            f"rust-pyo3.yml job 'rust' step {name!r} must have if: {HOSTED_ONLY!r}, "
+            f"got {rust_cache[name].get('if')!r}"
+        )
+    if name not in python_cache:
+        failures.append(f"rust-pyo3.yml job 'python' has no step {name!r}")
+    elif python_cache[name] != rust_cache[name]:
+        failures.append(
+            f"rust-pyo3.yml job 'python' step {name!r} differs from job 'rust': "
+            f"expected {rust_cache[name]!r}, got {python_cache[name]!r}"
+        )
+py_names = step_names(rust_jobs.get("python") or {})
+chain = ["Set up Rust", CACHE_WS, CACHE, "Build and install"]
+if all(n in py_names for n in chain):
+    if [py_names.index(n) for n in chain] != sorted(py_names.index(n) for n in chain):
+        failures.append(f"rust-pyo3.yml job 'python': steps must be ordered {chain!r}")
 
 for where, env in [("rust-pyo3.yml", rust_doc.get("env"))] + [
     (f"rust-pyo3.yml job {job_id!r}", job.get("env")) for job_id, job in rust_jobs.items()

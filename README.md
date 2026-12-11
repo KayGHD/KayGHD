@@ -55,6 +55,15 @@ There are no outputs; gate on the job result with `needs:`.
 - A maturin `pyproject.toml` (when `python-project` is set) whose extras install pytest.
 - Dependabot with `package-ecosystem: rust-toolchain` to bump the pinned channel.
 
+### GitHub-hosted runners
+
+On GitHub-hosted runners both jobs restore and save `Swatinem/rust-cache` over the
+workspaces of `check-manifests` and `test-manifests`, saving only on the default branch.
+Each job caches under its own key. The `python` job's entry holds the release-profile
+build artifacts of those workspaces' dependencies (what maturin and the caller's tests
+compiled). The workspace crates themselves are rebuilt each run, since rust-cache never
+caches them.
+
 ### Self-hosted runners
 
 The toolchain lives under the runner's own tool cache (`$RUNNER_TOOL_CACHE/rust`), one writer per home. There is no Rust cache step on self-hosted runners. Send this workflow to full runners only, never to a lint-only (light) runner. The runner `PATH` needs `cc` (rustc links through it), plus `curl` and `sha256sum` for the self-hosted toolchain install.
