@@ -235,6 +235,24 @@ jobs:
       - name: Set up Python
         run: uv python install "$UV_PYTHON"
 
+      - name: Cargo workspaces for the cache (GitHub-hosted)
+        id: cache-ws
+        if: ${{ runner.environment != 'self-hosted' }}
+        env:
+          CHECK: ${{ inputs.check-manifests }}
+          TEST: ${{ inputs.test-manifests }}
+        run: |
+          MANIFESTS="$CHECK"$'\n'"$TEST" bash .kayghd-ci/.github/scripts/cargo-each.sh --rust-cache-workspaces >> "$GITHUB_OUTPUT"
+
+      # After the Rust setup: the cache key includes the rustc version.
+      - name: rust-cache (GitHub-hosted)
+        if: ${{ runner.environment != 'self-hosted' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ${{ steps.cache-ws.outputs.workspaces }}
+          cache-bin: 'false'
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
       # The maturin PEP 517 build env comes from the shared script.
       - name: Native build env
         run: bash .kayghd-ci/.github/scripts/maturin-env.sh
