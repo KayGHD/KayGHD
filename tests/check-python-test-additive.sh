@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# check-python-test-additive.sh: a caller of python-test.yml that sets neither
-# native-package nor native-module runs the baseline steps unchanged. Compares the
-# workflow at the pre-change baseline commit with the working copy:
-#   (1) old inputs unchanged; the only new inputs are native-package and
-#       native-module, both type string, default ''
-#   (2) the new steps, minus those gated on inputs.native-*, equal the old steps
-#       pairwise, apart from the two self-hosted predicates moved to
-#       runner.environment and the one NATIVE_PACKAGE line (and env key) in
-#       `uv sync (locked)`
-#   (3) the gated steps sit where they belong, each with its gate
+# check-python-test-additive.sh: a caller of python-test.yml that leaves gpu-lock-vram-mb
+# unset runs the baseline steps unchanged. Compares the workflow at the pre-change
+# baseline commit with the working copy:
+#   (1) old inputs unchanged; the only new input is gpu-lock-vram-mb, type string,
+#       default ''
+#   (2) the step count and order are unchanged, and every step equals its baseline step
+#       except `Check GPU lock timing` (renamed `Check GPU lock inputs`) and `pytest`
+#   (3) those two differ only as allowed: the check step by its name, its `if`, the
+#       GPU_LOCK and VRAM_MB env keys and a run body equal to the baseline's with the
+#       size checks and the echo suffix added; the pytest step by the VRAM_MB env key
+#       and a run body equal to the baseline's with the `-w` argument of the queue call
+#       replaced by "${q_opts[@]}", the q_opts block inserted above the shellcheck
+#       directive, and one comment clause
 #   (4) the job id, job env, runs-on and timeout-minutes are unchanged, and so is
 #       every workflow-level key other than jobs and on.workflow_call.inputs
 # The next change to python-test.yml rebaselines BASELINE to its own pre-change
@@ -16,7 +19,7 @@
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-BASELINE=4edfdf8
+BASELINE=9c6aacf
 WORKFLOW=.github/workflows/python-test.yml
 
 if ! git -C "$REPO_DIR" cat-file -e "$BASELINE^{commit}" 2>/dev/null; then
@@ -28,12 +31,12 @@ old=$(mktemp)
 trap 'rm -f "$old"' EXIT
 git -C "$REPO_DIR" show "$BASELINE:$WORKFLOW" >"$old" || exit 1
 
-uvx --from pyyaml==6.0.2 python - "$old" "$REPO_DIR/$WORKFLOW" "$REPO_DIR/.github/workflows/rust-pyo3.yml" <<'PY' || exit 1
+uvx --from pyyaml==6.0.2 python - "$old" "$REPO_DIR/$WORKFLOW" <<'PY' || exit 1
 import sys
 
 import yaml
 
-old_path, new_path, rust_path = sys.argv[1:4]
+old_path, new_path = sys.argv[1:3]
 
 
 failures = []
@@ -62,7 +65,7 @@ def load(path):
         return None
 
 
-old_doc, new_doc, rust_doc = load(old_path), load(new_path), load(rust_path)
+old_doc, new_doc = load(old_path), load(new_path)
 if not isinstance(old_doc, dict) or not isinstance(new_doc, dict):
     print("(4) python-test.yml is missing or not a mapping")
     sys.exit(1)
@@ -87,11 +90,10 @@ if old_wc is None or new_wc is None:
     sys.exit(1)
 
 
-NEW_INPUTS = {"native-package", "native-module"}
-NATIVE_GATE = "inputs.native-"
-EITHER_GATE = "${{ inputs.native-package != '' || inputs.native-module != '' }}"
-PACKAGE_GATE = "${{ inputs.native-package != '' }}"
-MODULE_GATE = "${{ inputs.native-module != '' }}"
+NEW_INPUTS = {"gpu-lock-vram-mb"}
+OLD_CHECK = "Check GPU lock timing"
+NEW_CHECK = "Check GPU lock inputs"
+CHECK_GATE = "${{ inputs.gpu-lock || inputs.gpu-lock-vram-mb != '' }}"
 
 # (1) inputs
 old_in, new_in = old_wc.get("inputs") or {}, new_wc.get("inputs") or {}
@@ -107,6 +109,7 @@ for key in sorted(NEW_INPUTS & added):
     spec = new_in[key]
     if spec.get("type") != "string" or spec.get("default") != "":
         fail(1, f"input {key!r} must be type string, default '': got {spec!r}")
+
 
 # (4) every workflow-level key but jobs and on.workflow_call.inputs: name, env,
 # defaults, permissions, concurrency, other triggers, workflow_call secrets/outputs
@@ -133,119 +136,101 @@ for key in sorted((set(old_job) | set(new_job)) - {"steps"}):
     if old_job.get(key) != new_job.get(key):
         fail(4, f"job key {key!r} changed: {old_job.get(key)!r} -> {new_job.get(key)!r}")
 
-# (2) the ungated steps equal the old steps, with the allowed differences only
 old_steps = old_job.get("steps", [])
 new_steps = new_job.get("steps", [])
-ungated = [s for s in new_steps if NATIVE_GATE not in str(s.get("if", ""))]
 
-ECHO_LINE = 'echo "uv sync --locked ${args[*]}"'
-PKG_LINE = 'if [[ -n "$NATIVE_PACKAGE" ]]; then args+=(--reinstall-package "$NATIVE_PACKAGE"); fi'
+CHECK_FIRST = 'if [[ ! "$WAIT_MIN" =~ ^[0-9]+$ ]]'
+SIZE_GPU_CHECK = (
+    'if [[ -n "$VRAM_MB" && "$GPU_LOCK" != true ]]; then\n'
+    '  echo "::error::gpu-lock-vram-mb is set ($VRAM_MB) but gpu-lock is not true: '
+    'a sized ticket needs the GPU lock"\n'
+    "  exit 1\n"
+    "fi\n"
+)
+OLD_ECHO = 'echo "GPU lock wait up to $WAIT_MIN min, job timeout $TIMEOUT_MIN min"\n'
+NEW_ECHO = (
+    'if [[ -n "$VRAM_MB" && ! "$VRAM_MB" =~ ^[1-9][0-9]*$ ]]; then\n'
+    '  echo "::error::gpu-lock-vram-mb is $VRAM_MB: it must be a whole number of MB above 0, '
+    'with no sign or leading zero"\n'
+    "  exit 1\n"
+    "fi\n"
+    'msg="GPU lock wait up to $WAIT_MIN min, job timeout $TIMEOUT_MIN min"\n'
+    'if [[ -n "$VRAM_MB" ]]; then\n'
+    '  msg="$msg, ticket $VRAM_MB MB"\n'
+    "fi\n"
+    'echo "$msg"\n'
+)
+OLD_COMMENT = (
+    "# on timeout. The host publishes the script; without it the run fails rather than\n"
+    "# take the lock blind.\n"
+)
+NEW_COMMENT = (
+    "# on timeout; a set gpu-lock-vram-mb sizes the ticket. The host publishes the\n"
+    "# script; without it the run fails rather than take the lock blind.\n"
+)
+OLD_SHELLCHECK = "# shellcheck disable=SC2016  # the inner sh expands these\n"
+Q_BLOCK = (
+    "q_opts=(-w $((10#$WAIT_MIN * 60)))\n"
+    'if [[ -n "$VRAM_MB" ]]; then\n'
+    '  q_opts+=(--vram-mb "$VRAM_MB")\n'
+    "fi\n"
+)
+OLD_QCALL = '"$Q" run -w $((10#$WAIT_MIN * 60)) -- \\\n'
+NEW_QCALL = '"$Q" run "${q_opts[@]}" -- \\\n'
 
 
-def expected_new(old):
-    """The new form of an old step: the old step with its allowed differences applied."""
-    want = {k: (dict(v) if isinstance(v, dict) else v) for k, v in old.items()}
-    name = old.get("name")
-    if name == "Install uv":
-        before = "${{ !contains(inputs.runs-on, 'self-hosted') }}"
-        if old.get("with", {}).get("enable-cache") != before:
-            fail(2, f"baseline Install uv enable-cache is not {before!r}")
-        want["with"]["enable-cache"] = "${{ runner.environment != 'self-hosted' }}"
-    elif name == "Persistent uv cache (self-hosted)":
-        before = "${{ contains(inputs.runs-on, 'self-hosted') }}"
-        if old.get("if") != before:
-            fail(2, f"baseline persistent uv cache if is not {before!r}")
-        want["if"] = "${{ runner.environment == 'self-hosted' }}"
-    elif name == "uv sync (locked)":
-        want["env"]["NATIVE_PACKAGE"] = "${{ inputs.native-package }}"
-        lines = old["run"].split("\n")
-        if lines.count(ECHO_LINE) != 1:
-            fail(2, f"baseline uv sync run has {lines.count(ECHO_LINE)} echo lines, expected 1")
-        else:
-            i = lines.index(ECHO_LINE)
-            want["run"] = "\n".join(lines[:i] + [PKG_LINE] + lines[i:])
+def replace_once(run, before, after, what):
+    """run with its one occurrence of before replaced by after; fails when not exactly one."""
+    if run.count(before) != 1:
+        fail(3, f"baseline run has {run.count(before)} occurrences of {what}, expected 1")
+        return run
+    return run.replace(before, after)
+
+
+def expected_check(old):
+    """The new form of the check step: the baseline with its allowed differences."""
+    want = dict(old)
+    want["name"] = NEW_CHECK
+    want["if"] = CHECK_GATE
+    want["env"] = {
+        "GPU_LOCK": "${{ inputs.gpu-lock }}",
+        "VRAM_MB": "${{ inputs.gpu-lock-vram-mb }}",
+        **old.get("env", {}),
+    }
+    run = replace_once(old["run"], OLD_ECHO, NEW_ECHO, "the closing echo")
+    want["run"] = replace_once(run, CHECK_FIRST, SIZE_GPU_CHECK + CHECK_FIRST, "the first check")
     return want
 
 
-if len(ungated) != len(old_steps):
+def expected_pytest(old):
+    """The new form of the pytest step: the baseline with its allowed differences."""
+    want = dict(old)
+    want["env"] = {**old.get("env", {}), "VRAM_MB": "${{ inputs.gpu-lock-vram-mb }}"}
+    run = replace_once(old["run"], OLD_COMMENT, NEW_COMMENT, "the lock comment")
+    run = replace_once(run, OLD_QCALL, NEW_QCALL, "the queue call")
+    want["run"] = replace_once(run, OLD_SHELLCHECK, Q_BLOCK + OLD_SHELLCHECK, "the shellcheck directive")
+    return want
+
+
+# (2) the steps keep their count and order; (3) the two changed steps differ as allowed
+old_names = [NEW_CHECK if label(s) == OLD_CHECK else label(s) for s in old_steps]
+new_names = [label(s) for s in new_steps]
+if old_names != new_names:
     # A pairwise diff after an added or dropped step would only repeat the shift.
-    fail(
-        2,
-        f"{len(ungated)} ungated steps, baseline has {len(old_steps)}: "
-        f"{[s.get('name', s.get('uses')) for s in ungated]} vs "
-        f"{[s.get('name', s.get('uses')) for s in old_steps]}",
-    )
+    fail(2, f"steps are {new_names}, expected {old_names}")
 else:
-    for i, (old, new) in enumerate(zip(old_steps, ungated)):
-        want = expected_new(old)
-        step_label = label(old)
+    for i, (old, new) in enumerate(zip(old_steps, new_steps)):
+        name = label(old)
+        if name == OLD_CHECK:
+            want = expected_check(old)
+        elif name == "pytest":
+            want = expected_pytest(old)
+        else:
+            want = old
+        n = 3 if name in (OLD_CHECK, "pytest") else 2
         for key in sorted(set(want) | set(new)):
             if want.get(key) != new.get(key):
-                fail(2, f"step {i} {step_label!r} key {key!r}: expected {want.get(key)!r}, got {new.get(key)!r}")
-
-# (3) the gated steps: names, gates, places
-names = [label(s) for s in new_steps]
-gated = [s for s in new_steps if NATIVE_GATE in str(s.get("if", ""))]
-GATED = [
-    ("Locate this workflow's commit", EITHER_GATE),
-    ("Check out the shared scripts", EITHER_GATE),
-    ("Set up Rust", PACKAGE_GATE),
-    ("Native build env", PACKAGE_GATE),
-    ("Check the native package is installed", PACKAGE_GATE),
-    ("Import the native module", MODULE_GATE),
-]
-got = [(s.get("name"), s.get("if")) for s in gated]
-if got != GATED:
-    fail(3, f"gated steps are {got}, expected {GATED}")
-
-PLACES = [
-    ("actions/checkout@v7", ["Locate this workflow's commit", "Check out the shared scripts"], "Install uv"),
-    (
-        "Set up Python ${{ inputs.python-version }}",
-        ["Set up Rust", "Native build env"],
-        "App token for private git dependencies",
-    ),
-    ("uv sync (locked)", ["Check the native package is installed"], "Host-matched installs"),
-    ("Host-matched installs", ["Import the native module"], "pyright ratchet"),
-]
-for before, between, after in PLACES:
-    if before not in names or after not in names:
-        fail(3, f"anchor {before!r} or {after!r} missing")
-        continue
-    i, j = names.index(before), names.index(after)
-    if names[i + 1 : j] != between:
-        fail(3, f"between {before!r} and {after!r}: {names[i + 1:j]}, expected {between}")
-
-by_name = {s.get("name"): s for s in new_steps}
-if rust_doc is None:
-    fail(3, "rust-pyo3.yml is missing")
-else:
-    rust_python = ((rust_doc.get("jobs") or {}) if isinstance(rust_doc, dict) else {}).get("python")
-    if not isinstance(rust_python, dict):
-        fail(3, "rust-pyo3.yml has no python job")
-    else:
-        rust_steps = {s.get("name"): s for s in rust_python.get("steps") or []}
-        for name in ("Locate this workflow's commit", "Check out the shared scripts"):
-            mine = {k: v for k, v in by_name.get(name, {}).items() if k != "if"}
-            if mine != rust_steps.get(name):
-                fail(3, f"{name!r} differs from rust-pyo3.yml's copy")
-rust = by_name.get("Set up Rust", {})
-if rust.get("run") != "bash .kayghd-ci/.github/scripts/setup-rust.sh" or "env" in rust:
-    fail(3, f"Set up Rust must run setup-rust.sh with no env: {rust!r}")
-build_env = by_name.get("Native build env", {}).get("run")
-want_build_env = (
-    'echo "MATURIN_PEP517_ARGS=--locked" >> "$GITHUB_ENV"\n'
-    'echo "MATURIN_NO_INSTALL_RUST=1" >> "$GITHUB_ENV"\n'
-)
-if build_env != want_build_env:
-    fail(3, f"Native build env run must be exactly {want_build_env!r}: got {build_env!r}")
-pkg = by_name.get("Check the native package is installed", {})
-if pkg.get("env") != {"NATIVE_PACKAGE": "${{ inputs.native-package }}"} or "${{" in str(pkg.get("run")):
-    fail(3, f"Check the native package is installed must take NATIVE_PACKAGE through env only: {pkg!r}")
-imp = by_name.get("Import the native module", {})
-want_imp = 'bash .kayghd-ci/.github/scripts/import-check.sh .venv/bin/python "$NATIVE_MODULE"'
-if imp.get("run") != want_imp or imp.get("env") != {"NATIVE_MODULE": "${{ inputs.native-module }}"}:
-    fail(3, f"Import the native module must run import-check.sh on $NATIVE_MODULE: {imp!r}")
+                fail(n, f"step {i} {name!r} key {key!r}: expected {want.get(key)!r}, got {new.get(key)!r}")
 
 for line in sorted(failures, key=lambda f: f[:3]):
     print(line)

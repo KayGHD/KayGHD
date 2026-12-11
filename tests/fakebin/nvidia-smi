@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Fake nvidia-smi: appends "nvidia-smi <argv>" to $CALLS_LOG and prints one CSV line.
+echo "nvidia-smi $*" >>"$CALLS_LOG"
+echo "1 MiB, 24000 MiB"
+exit 0
