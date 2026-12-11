@@ -3,6 +3,11 @@
 # the shared scripts" in python-test.yml equal, key for key except `if`, their copies in
 # every job of rust-pyo3.yml, so the one checkout recipe stays the same in both
 # workflows. python-test.yml and each rust-pyo3.yml job must carry both steps.
+# The step "Native build env" in python-test.yml equals, key for key except `if`, the
+# one in rust-pyo3.yml job `python`, and sits after "Check out the shared scripts" and
+# before the install step (`uv sync (locked)` in python-test.yml, `Build and install`
+# in rust-pyo3.yml). No workflow-level or job-level env in rust-pyo3.yml sets a
+# MATURIN_ key.
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -14,6 +19,8 @@ import sys
 import yaml
 
 SHARED = ("Locate this workflow's commit", "Check out the shared scripts")
+NATIVE_ENV = "Native build env"
+CHECKOUT = SHARED[1]
 
 failures = []
 
@@ -28,11 +35,11 @@ def load(path):
     return doc if isinstance(doc, dict) else None
 
 
-def shared_steps(job):
-    """The job's shared steps by name, minus their `if` key."""
+def shared_steps(job, names=SHARED):
+    """The job's steps among `names`, by name, minus their `if` key."""
     found = {}
     for step in job.get("steps") or []:
-        if step.get("name") in SHARED:
+        if step.get("name") in names:
             found[step["name"]] = {k: v for k, v in step.items() if k != "if"}
     return found
 
@@ -66,6 +73,49 @@ for job_id, job in rust_jobs.items():
                 f"rust-pyo3.yml job {job_id!r} step {name!r} differs from python-test.yml: "
                 f"expected {reference[name]!r}, got {copies[name]!r}"
             )
+
+
+def step_names(job):
+    """The job's step names in order (None for an unnamed step)."""
+    return [step.get("name") for step in job.get("steps") or []]
+
+
+def check_order(where, job, before):
+    """Fail unless NATIVE_ENV sits after CHECKOUT and before the step named `before`."""
+    names = step_names(job)
+    if NATIVE_ENV not in names:
+        return
+    for other in (CHECKOUT, before):
+        if other not in names:
+            failures.append(f"{where} has no step {other!r} to order {NATIVE_ENV!r} against")
+            return
+    if not names.index(CHECKOUT) < names.index(NATIVE_ENV) < names.index(before):
+        failures.append(
+            f"{where}: {NATIVE_ENV!r} must come after {CHECKOUT!r} and before {before!r}"
+        )
+
+
+py_native = shared_steps(py_jobs["test"], (NATIVE_ENV,)).get(NATIVE_ENV)
+rust_native = shared_steps(rust_jobs.get("python") or {}, (NATIVE_ENV,)).get(NATIVE_ENV)
+if py_native is None:
+    failures.append(f"python-test.yml job 'test' has no step {NATIVE_ENV!r}")
+if rust_native is None:
+    failures.append(f"rust-pyo3.yml job 'python' has no step {NATIVE_ENV!r}")
+if py_native is not None and rust_native is not None and py_native != rust_native:
+    failures.append(
+        f"rust-pyo3.yml job 'python' step {NATIVE_ENV!r} differs from python-test.yml: "
+        f"expected {py_native!r}, got {rust_native!r}"
+    )
+check_order("python-test.yml job 'test'", py_jobs["test"], "uv sync (locked)")
+check_order("rust-pyo3.yml job 'python'", rust_jobs.get("python") or {}, "Build and install")
+
+for where, env in [("rust-pyo3.yml", rust_doc.get("env"))] + [
+    (f"rust-pyo3.yml job {job_id!r}", job.get("env")) for job_id, job in rust_jobs.items()
+]:
+    if isinstance(env, dict):
+        for key in env:
+            if str(key).startswith("MATURIN_"):
+                failures.append(f"{where} env sets {key}: it comes from maturin-env.sh")
 
 for line in failures:
     print(line)

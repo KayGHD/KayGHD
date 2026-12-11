@@ -189,11 +189,6 @@ jobs:
     if: ${{ inputs.python-project != '' }}
     runs-on: ${{ fromJSON(inputs.python-runs-on || inputs.runs-on) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
-    env:
-      # --locked reaches cargo through this variable. Without cargo on PATH the
-      # build hook fails instead of installing an unpinned Rust.
-      MATURIN_PEP517_ARGS: --locked
-      MATURIN_NO_INSTALL_RUST: '1'
     steps:
       - uses: actions/checkout@v7
 
@@ -239,6 +234,10 @@ jobs:
 
       - name: Set up Python
         run: uv python install "$UV_PYTHON"
+
+      # The maturin PEP 517 build env comes from the shared script.
+      - name: Native build env
+        run: bash .kayghd-ci/.github/scripts/maturin-env.sh
 
       # --reinstall-package keeps a persistent uv cache from serving a wheel
       # built from older Rust source.
