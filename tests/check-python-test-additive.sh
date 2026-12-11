@@ -130,7 +130,6 @@ old_steps = old_job.get("steps", [])
 new_steps = new_job.get("steps", [])
 
 
-
 def expected_native(old):
     """The new form of the native env step: the baseline with its run replaced."""
     want = dict(old)

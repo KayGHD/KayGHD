@@ -5,8 +5,9 @@
 # workflows. python-test.yml and each rust-pyo3.yml job must carry both steps.
 # The step "Native build env" in python-test.yml equals, key for key except `if`, the
 # one in rust-pyo3.yml job `python`, and sits after "Check out the shared scripts" and
-# before the install step (`uv sync (locked)` there, `Build and install` here). No
-# workflow-level or job-level env in rust-pyo3.yml sets a MATURIN_ key.
+# before the install step (`uv sync (locked)` in python-test.yml, `Build and install`
+# in rust-pyo3.yml). No workflow-level or job-level env in rust-pyo3.yml sets a
+# MATURIN_ key.
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -19,7 +20,7 @@ import yaml
 
 SHARED = ("Locate this workflow's commit", "Check out the shared scripts")
 NATIVE_ENV = "Native build env"
-CHECKOUT = "Check out the shared scripts"
+CHECKOUT = SHARED[1]
 
 failures = []
 
@@ -34,11 +35,11 @@ def load(path):
     return doc if isinstance(doc, dict) else None
 
 
-def shared_steps(job):
-    """The job's shared steps by name, minus their `if` key."""
+def shared_steps(job, names=SHARED):
+    """The job's steps among `names`, by name, minus their `if` key."""
     found = {}
     for step in job.get("steps") or []:
-        if step.get("name") in SHARED:
+        if step.get("name") in names:
             found[step["name"]] = {k: v for k, v in step.items() if k != "if"}
     return found
 
@@ -74,7 +75,6 @@ for job_id, job in rust_jobs.items():
             )
 
 
-
 def step_names(job):
     """The job's step names in order (None for an unnamed step)."""
     return [step.get("name") for step in job.get("steps") or []]
@@ -90,19 +90,13 @@ def check_order(where, job, before):
             failures.append(f"{where} has no step {other!r} to order {NATIVE_ENV!r} against")
             return
     if not names.index(CHECKOUT) < names.index(NATIVE_ENV) < names.index(before):
-        failures.append(f"{where}: {NATIVE_ENV!r} must come after {CHECKOUT!r} and before {before!r}")
+        failures.append(
+            f"{where}: {NATIVE_ENV!r} must come after {CHECKOUT!r} and before {before!r}"
+        )
 
 
-def named_step(job, name):
-    """The job's step of that name minus its `if` key, or None."""
-    for step in job.get("steps") or []:
-        if step.get("name") == name:
-            return {k: v for k, v in step.items() if k != "if"}
-    return None
-
-
-py_native = named_step(py_jobs["test"], NATIVE_ENV)
-rust_native = named_step(rust_jobs.get("python") or {}, NATIVE_ENV)
+py_native = shared_steps(py_jobs["test"], (NATIVE_ENV,)).get(NATIVE_ENV)
+rust_native = shared_steps(rust_jobs.get("python") or {}, (NATIVE_ENV,)).get(NATIVE_ENV)
 if py_native is None:
     failures.append(f"python-test.yml job 'test' has no step {NATIVE_ENV!r}")
 if rust_native is None:
