@@ -210,9 +210,7 @@ jobs:
       # keeps its environment unchanged.
       - name: Native build env
         if: ${{ inputs.native-package != '' }}
-        run: |
-          echo "MATURIN_PEP517_ARGS=--locked" >> "$GITHUB_ENV"
-          echo "MATURIN_NO_INSTALL_RUST=1" >> "$GITHUB_ENV"
+        run: bash .kayghd-ci/.github/scripts/maturin-env.sh
 
       - name: App token for private git dependencies
         id: app-token
