@@ -3,7 +3,7 @@
 # unset runs the baseline steps unchanged. Compares the workflow at the pre-change
 # baseline commit with the working copy:
 #   (1) old inputs unchanged; the only new input is gpu-lock-vram-mb, type string,
-#       default ''
+#       default '', not required, and no keys beyond description, required, type, default
 #   (2) the step count and order are unchanged, and every step equals its baseline step
 #       except `Check GPU lock timing` (renamed `Check GPU lock inputs`) and `pytest`
 #   (3) those two differ only as allowed: the check step by its name, its `if`, the
@@ -32,6 +32,7 @@ trap 'rm -f "$old"' EXIT
 git -C "$REPO_DIR" show "$BASELINE:$WORKFLOW" >"$old" || exit 1
 
 uvx --from pyyaml==6.0.2 python - "$old" "$REPO_DIR/$WORKFLOW" <<'PY' || exit 1
+import difflib
 import sys
 
 import yaml
@@ -107,8 +108,17 @@ if added != NEW_INPUTS:
     fail(1, f"new input keys are {sorted(added)}, expected {sorted(NEW_INPUTS)}")
 for key in sorted(NEW_INPUTS & added):
     spec = new_in[key]
-    if spec.get("type") != "string" or spec.get("default") != "":
-        fail(1, f"input {key!r} must be type string, default '': got {spec!r}")
+    if (
+        spec.get("type") != "string"
+        or spec.get("default") != ""
+        or spec.get("required", False) is not False
+        or set(spec) - {"description", "required", "type", "default"}
+    ):
+        fail(
+            1,
+            f"input {key!r} must be type string, default '', not required, with only "
+            f"description, required, type, default keys: got {spec!r}",
+        )
 
 
 # (4) every workflow-level key but jobs and on.workflow_call.inputs: name, env,
@@ -229,8 +239,18 @@ else:
             want = old
         n = 3 if name in (OLD_CHECK, "pytest") else 2
         for key in sorted(set(want) | set(new)):
-            if want.get(key) != new.get(key):
-                fail(n, f"step {i} {name!r} key {key!r}: expected {want.get(key)!r}, got {new.get(key)!r}")
+            want_v, new_v = want.get(key), new.get(key)
+            if want_v == new_v:
+                continue
+            if isinstance(want_v, str) and isinstance(new_v, str):
+                diff = "\n".join(
+                    difflib.unified_diff(
+                        want_v.splitlines(), new_v.splitlines(), "expected", "got", lineterm=""
+                    )
+                )
+                fail(n, f"step {i} {name!r} key {key!r} differs:\n{diff}")
+            else:
+                fail(n, f"step {i} {name!r} key {key!r}: expected {want_v!r}, got {new_v!r}")
 
 for line in sorted(failures, key=lambda f: f[:3]):
     print(line)

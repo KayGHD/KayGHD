@@ -121,10 +121,9 @@ jobs:
       UV_PYTHON: ${{ inputs.python-version }}
       UV_PYTHON_PREFERENCE: only-managed
     steps:
-      # Fails before any work when the lock wait is below its floor or the job
-      # timeout leaves no time beyond it, and when the ticket size is well formed and
-      # comes with gpu-lock. Callers with neither gpu-lock nor gpu-lock-vram-mb are not
-      # checked.
+      # Fails before any work when the lock wait is below its floor, the job timeout
+      # leaves no time beyond it, or gpu-lock-vram-mb is malformed or set without
+      # gpu-lock. Callers with neither gpu-lock nor gpu-lock-vram-mb are not checked.
       - name: Check GPU lock inputs
         if: ${{ inputs.gpu-lock || inputs.gpu-lock-vram-mb != '' }}
         env:
