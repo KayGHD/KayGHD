@@ -252,10 +252,11 @@ HTTP code, curl exit status, record count and caller path, or tool name the §4.
    under a predictable name), sorted by `created_at` descending; at most the first 5 are checked.
    None → `R-none`.
 6. For each candidate, `GET …/actions/runs/<workflow_run.id>`; accept the first whose `event ==
-   pull_request`, `repository.full_name == $GITHUB_REPOSITORY`, `path` equals the caller
-   workflow path parsed from `CALLER_WORKFLOW_REF` (strip `$GITHUB_REPOSITORY/` and `@<ref>`),
-   and `run_attempt` (the run's latest attempt) equals the record's attempt — read from the
-   record by `decide` (step 5), so `find` outputs `run-attempt` for it. None accepted →
+   pull_request`, `repository.full_name == $GITHUB_REPOSITORY`,
+   and `path` equals the caller workflow path parsed from `CALLER_WORKFLOW_REF` (strip
+   `$GITHUB_REPOSITORY/` and `@<ref>`). `find` has no record content yet, so it does not compare
+   attempts; it outputs the run's `run_attempt` (its latest attempt) as `run-attempt`, and
+   `decide` 5 compares it with the record's. None accepted →
    `R-reject` (with the count in `reason-detail`). The caller path comes from the `github`
    context, sourced in §3.6; were it wrong, every lookup would end `R-reject`, a full run.
 7. `GET …/actions/runs/<run id>/artifacts?name=reports`: the newest non-expired artifact by
@@ -362,13 +363,17 @@ Five new steps, identical in every job except `env.TESTED_JOB` (checked, §5.2):
       - name: Skip if tested
         id: tested
         continue-on-error: true
-        env: {DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}, FIND_OUTCOME: ${{ steps.tested-find.outcome }}, MATCH: …, REASON: …, REASON_DETAIL: …, SCOPE: …, DOWNLOAD_OUTCOME: ${{ steps.tested-download.outcome }}, RUN_URL: …, RUN_NUMBER: …, RUN_ATTEMPT: …, REPORTS_ID: …, RECORD_NAME: …}
+        env: {SKIP_IF_TESTED: ${{ inputs.skip-if-tested }}, DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}, FIND_OUTCOME: ${{ steps.tested-find.outcome }}, MATCH: …, REASON: …, REASON_DETAIL: …, SCOPE: …, DOWNLOAD_OUTCOME: ${{ steps.tested-download.outcome }}, RUN_URL: …, RUN_NUMBER: …, RUN_ATTEMPT: …, REPORTS_ID: …, RECORD_NAME: …}
         run: |
           s=.kayghd-ci/.github/scripts/skip-if-tested.sh
           if [[ -f "$s" ]]; then exec bash "$s" decide; fi
           # no shared scripts (job.workflow_* empty, §4.5): full run, named on a default-branch push
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]; then
-            echo '### Ran in full: this runner gives no `job.workflow_sha`/`job.workflow_repository`, so the shared scripts were not checked out.' >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$SKIP_IF_TESTED" != true ]]; then
+              echo '### Ran in full: `skip-if-tested` is false.' >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo '### Ran in full: this runner gives no `job.workflow_sha`/`job.workflow_repository`, so the shared scripts were not checked out.' >> "$GITHUB_STEP_SUMMARY"
+            fi
           fi
       # … the job's own steps, each guarded …
       - name: Record the tested state
@@ -536,7 +541,9 @@ Each case makes a real git repo in `$SANDBOX/ws` (one commit) so `HEAD^{tree}` i
 `tests/fakebin/curl` is extended, backward compatibly: when `FAKE_API_DIR` is set, it matches the
 request URL's path+query against `$FAKE_API_DIR/routes` (lines `<status> <path?query> <file>`),
 writes `<file>` to its `-o` path and prints `<status>` for `-w '%{http_code}'`; with
-`FAKE_CURL_EXIT` set it exits with that code. Unset, it behaves exactly as today (the setup-rust
+`FAKE_CURL_EXIT` set it exits with that code. Whatever header it reads from stdin (`-H @-`) or
+from a `--config` file it appends to `$FAKE_CURL_HEADERS`, a file apart from `$CALLS_LOG`, so S1
+has a positive control: the token is in `$FAKE_CURL_HEADERS` and absent from `$CALLS_LOG`. Unset, it behaves exactly as today (the setup-rust
 tests keep passing). Fixtures under `tests/fixtures/skip-if-tested/` are real responses captured
 with `gh api` from PenStock (`actions/artifacts?name=reports`, `actions/runs/49747915600`),
 trimmed to the fields the script reads, with `name` rewritten to the case's record name and ids
@@ -572,7 +579,7 @@ substituted).
 | K5 | `WF_SHA=` empty | `record-name=` empty; R-key naming `job.workflow_sha` |
 | R1 | `record`, event `pull_request`, `REPORTS_ID=123` | file parses with `jq`; `.preimage` equals `find`'s preimage; `.commit == $GITHUB_SHA`; `.reports_artifact_id == "123"` |
 | T1 | `PATH` without `jq` (a dir of symlinks to every other needed tool) | `find` exit 0, `record-name=`, R-tool naming `jq` |
-| S1 | every case with a `GH_TOKEN` value | `$CALLS_LOG` (curl argv) and `$OUT` never contain the `GH_TOKEN` value; the fake curl records the header it read from stdin/`--config` in a separate file, which does |
+| S1 | every case with a `GH_TOKEN` value | `$CALLS_LOG` (curl argv) and `$OUT` never contain the `GH_TOKEN` value; `$FAKE_CURL_HEADERS` does contain `Authorization: Bearer <value>` (positive control) |
 
 ### 5.2 Static checks
 
@@ -706,3 +713,9 @@ Round 1 (`spec-review-r1/triage.jsonl`, reviewed at `8c1fe69`; ids are line numb
 - s15: applied (accepted) — §4.4 trust model paragraph.
 - s16: applied — §4.3 `find` 6/8 and `decide` 5 compare the record's `run_attempt` with the run's latest (case D9); §4.4 notes host/image drift as accepted.
 - s17: applied — §3.6 sources it: "the `github` context is always associated with the caller workflow" (docs.github.com "Reusing workflow configurations"); the step passes `CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}` explicitly.
+
+Round 2 (`spec-review-r2/summary.md`, reviewed at `cf677cf`):
+
+- r2-n1: applied — §4.3 `find` 6 no longer compares attempts (it has no record); it outputs `run-attempt`, and `decide` 5 (case D9) owns the comparison as R-mismatch.
+- r2-n2: applied — §5.1 fake curl appends the stdin/`--config` header to `$FAKE_CURL_HEADERS`; S1 asserts the token is there (positive control) and absent from `$CALLS_LOG`/`$OUT`.
+- r2 cosmetic: applied — §4.5 scripts-absent fallback in `Skip if tested` writes the R-off text when `skip-if-tested` is false (step env gains `SKIP_IF_TESTED`).
