@@ -1,7 +1,7 @@
 ---
 Date: 2026-12-16
 Last revised: 2026-12-16 (spec review r1)
-Status: Draft for review
+Status: Plan-ready
 Branch: feat/21-testmon-selection
 Roadmap: KayGHD/KayGHD#21 (companion: #20, skip the post-merge run)
 Effort: about 2.5 days (see §8)
