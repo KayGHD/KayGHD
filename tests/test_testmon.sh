@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+# testmon.sh: `plan` picks record / select / full for the event and builds the cache prefix
+# and key. Pull-request cases run against a real git repo whose HEAD is a two-parent merge.
+# shellcheck source=/dev/null
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+SCRIPT="$REPO_DIR/.github/scripts/testmon.sh"
+PREFIX_RE='^kayghd-testmon-v1-Linux-X64-[0-9a-f]{16}-$'
+
+# mk_venv_stub: .venv/bin/python in cwd that never runs a real interpreter. It prints
+# `testmon: <sandbox>/testmon/__init__.py` and exits 0; with FAKE_NO_TESTMON=1 it prints a
+# ModuleNotFoundError line and exits 1.
+mk_venv_stub() {
+  mkdir -p .venv/bin
+  cat >.venv/bin/python <<STUB
+#!/bin/sh
+if [ "\${FAKE_NO_TESTMON:-}" = 1 ]; then
+  echo "ModuleNotFoundError: No module named 'testmon'"
+  exit 1
+fi
+echo "testmon: $SANDBOX/testmon/__init__.py"
+STUB
+  chmod +x .venv/bin/python
+}
+
+# git_isolated: every git call in this file and in the script under test ignores the
+# host's git configuration and commits with a fixed identity and date.
+git_isolated() {
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
+  export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
+  export GIT_AUTHOR_DATE='2026-01-01T00:00:00Z' GIT_COMMITTER_DATE='2026-01-01T00:00:00Z'
+}
+
+# mk_pr_repo CMD...: a git repo in cwd. The base commit holds src/m.py plus whatever cwd
+# already holds; branch `pr` runs CMD and commits; main merges it with --no-ff, so HEAD is a
+# two-parent merge whose first parent is the base.
+mk_pr_repo() {
+  git_isolated
+  git init -q -b main .
+  echo '.venv/' >>.git/info/exclude
+  mkdir -p src
+  echo 'x = 1' >src/m.py
+  git add -A
+  git commit -q -m base
+  git checkout -q -b pr
+  "$@"
+  git add -A
+  git commit -q -m change
+  git checkout -q main
+  git merge -q --no-ff -m merge pr
+}
+
+# add_file PATH: writes PATH, creating its directories.
+add_file() {
+  mkdir -p "$(dirname "$1")"
+  echo "$1" >"$1"
+}
+
+# run_plan VAR=VAL...: runs `testmon.sh plan` with pull-request defaults; GITHUB_SHA is HEAD
+# when it resolves. Each VAR=VAL overrides a default.
+run_plan() {
+  local sha
+  sha=$(git rev-parse -q --verify HEAD 2>/dev/null) || sha=
+  run_capture env TESTMON=true DATA_PATHS= INPUTS_JSON='{}' RUNNER_OS=Linux RUNNER_ARCH=X64 \
+    GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=1 GITHUB_EVENT_NAME=pull_request GITHUB_SHA="$sha" \
+    "$@" bash "$SCRIPT" plan
+}
+
+# out KEY: the value of KEY in $GITHUB_OUTPUT.
+out() {
+  sed -n "s/^$1=//p" "$GITHUB_OUTPUT"
+}
+
+# assert_prefix_shape ID: the prefix output has the documented shape.
+assert_prefix_shape() {
+  [[ $(out prefix) =~ $PREFIX_RE ]] || fail "$1 prefix shape: [$(out prefix)]"
+}
+
+# P1 data paths without testmon: refused, nothing written
+setup_sandbox
+mk_venv_stub
+run_plan TESTMON=false 'DATA_PATHS=tests/fixtures/*'
+assert_eq 1 "$RC" "P1 exit"
+assert_contains "$OUT" "::error::testmon-data-paths is set but testmon is not true" "P1 message"
+assert_eq "" "$(<"$GITHUB_OUTPUT")" "P1 no outputs"
+teardown_sandbox
+
+# P2 pytest-testmon missing from the job venv
+setup_sandbox
+mk_venv_stub
+run_plan FAKE_NO_TESTMON=1
+assert_eq 1 "$RC" "P2 exit"
+assert_contains "$OUT" "::error::pytest-testmon is not installed in the job venv" "P2 message"
+assert_eq "" "$(<"$GITHUB_OUTPUT")" "P2 no outputs"
+teardown_sandbox
+
+# P3 schedule records under a per-attempt key
+setup_sandbox
+mk_venv_stub
+run_plan GITHUB_EVENT_NAME=schedule FAKE_TODAY=20261216
+assert_eq 0 "$RC" "P3 exit"
+assert_eq record "$(out mode)" "P3 mode"
+assert_eq "recording run (schedule)" "$(out reason)" "P3 reason"
+assert_prefix_shape P3
+assert_eq "$(out prefix)20261216-42-1" "$(out key)" "P3 key"
+teardown_sandbox
+
+# P4 workflow_dispatch records
+setup_sandbox
+mk_venv_stub
+run_plan GITHUB_EVENT_NAME=workflow_dispatch
+assert_eq 0 "$RC" "P4 exit"
+assert_eq record "$(out mode)" "P4 mode"
+teardown_sandbox
+
+# P5 any other event runs the whole suite
+setup_sandbox
+mk_venv_stub
+run_plan GITHUB_EVENT_NAME=push
+assert_eq 0 "$RC" "P5 exit"
+assert_eq full "$(out mode)" "P5 mode"
+assert_eq "push runs the whole suite" "$(out reason)" "P5 reason"
+teardown_sandbox
+
+# P6 a changed file under a data path, the data path padded with blanks
+setup_sandbox
+mk_venv_stub
+mk_pr_repo add_file tests/fixtures/a/b.pdf
+run_plan DATA_PATHS=$'  tests/fixtures/*  \n'
+assert_eq 0 "$RC" "P6 exit"
+assert_eq full "$(out mode)" "P6 mode"
+assert_eq "tests/fixtures/a/b.pdf matches testmon data path tests/fixtures/*" "$(out reason)" "P6 reason"
+teardown_sandbox
+
+# P7 a nested conftest.py forces a full run
+setup_sandbox
+mk_venv_stub
+mk_pr_repo add_file pkg/conftest.py
+run_plan
+assert_eq full "$(out mode)" "P7 mode"
+assert_contains "$(out reason)" "*/conftest.py" "P7 reason"
+teardown_sandbox
+
+# P7b uv.lock forces a full run
+setup_sandbox
+mk_venv_stub
+mk_pr_repo add_file uv.lock
+run_plan
+assert_eq full "$(out mode)" "P7b mode"
+assert_contains "$(out reason)" "uv.lock" "P7b reason"
+teardown_sandbox
+
+# P7c a nested pyproject.toml forces a full run
+setup_sandbox
+mk_venv_stub
+mk_pr_repo add_file sub/pyproject.toml
+run_plan
+assert_eq full "$(out mode)" "P7c mode"
+assert_contains "$(out reason)" "*/pyproject.toml" "P7c reason"
+teardown_sandbox
+
+# P7d .coveragerc forces a full run
+setup_sandbox
+mk_venv_stub
+mk_pr_repo add_file .coveragerc
+run_plan
+assert_eq full "$(out mode)" "P7d mode"
+assert_contains "$(out reason)" ".coveragerc" "P7d reason"
+teardown_sandbox
+
+# P8 a source-only change selects
+setup_sandbox
+mk_venv_stub
+mk_pr_repo sh -c 'echo "x = 2" >src/m.py'
+run_plan
+assert_eq 0 "$RC" "P8 exit"
+assert_eq select "$(out mode)" "P8 mode"
+assert_prefix_shape P8
+[[ $(out key) == "$(out prefix)"?* ]] || fail "P8 key begins with prefix: [$(out key)]"
+teardown_sandbox
+
+# P8b data paths of blank lines only match nothing
+setup_sandbox
+mk_venv_stub
+mk_pr_repo sh -c 'echo "x = 2" >src/m.py'
+run_plan DATA_PATHS=$'\n   \n'
+assert_eq 0 "$RC" "P8b exit"
+assert_eq select "$(out mode)" "P8b mode"
+teardown_sandbox
+
+# P9 no first parent and no origin to fetch it from: a full run, never a failure
+setup_sandbox
+mk_venv_stub
+git_isolated
+git init -q -b main .
+echo '.venv/' >>.git/info/exclude
+add_file src/m.py
+git add -A
+git commit -q -m only
+run_plan
+assert_eq 0 "$RC" "P9 exit"
+assert_eq full "$(out mode)" "P9 mode"
+[[ $(out reason) == "changed files unavailable"* ]] || fail "P9 reason: [$(out reason)]"
+assert_eq 4 "$(wc -l <"$GITHUB_OUTPUT")" "P9 output lines"
+grep -qvE '^(mode|reason|prefix|key)=' "$GITHUB_OUTPUT" && fail "P9 stray output line: [$(<"$GITHUB_OUTPUT")]"
+teardown_sandbox
+
+# P10 the prefix hashes the inputs, not their key order
+prefix_for() {
+  setup_sandbox
+  mk_venv_stub
+  run_plan GITHUB_EVENT_NAME=push "INPUTS_JSON=$1"
+  out prefix
+  teardown_sandbox
+}
+p_ab=$(prefix_for '{"a":1,"b":"x"}')
+p_ba=$(prefix_for '{"b":"x","a":1}')
+p_a2=$(prefix_for '{"a":2,"b":"x"}')
+p_pretty=$(prefix_for $'{\n  "b": "x",\n  "a": 1\n}')
+for p in "$p_ab" "$p_ba" "$p_a2" "$p_pretty"; do
+  [[ $p =~ $PREFIX_RE ]] || fail "P10 prefix shape: [$p]"
+done
+assert_eq "$p_ab" "$p_ba" "P10 key order"
+[[ "$p_ab" != "$p_a2" ]] || fail "P10 a changed input changes the prefix: [$p_ab]"
+# P10b pretty-printed JSON hashes the same as compact
+assert_eq "$p_ab" "$p_pretty" "P10b pretty-printed"
+
+# P11 a rename lists its old side, which is under a data path
+setup_sandbox
+mk_venv_stub
+add_file tests/fixtures/x.json
+mk_pr_repo sh -c 'mkdir -p data && git mv tests/fixtures/x.json data/x.json'
+run_plan 'DATA_PATHS=tests/fixtures/*'
+assert_eq full "$(out mode)" "P11 mode"
+assert_eq "tests/fixtures/x.json matches testmon data path tests/fixtures/*" "$(out reason)" "P11 reason"
+teardown_sandbox
+
+# P12 a non-ASCII path is matched and reported unquoted
+setup_sandbox
+mk_venv_stub
+mk_pr_repo add_file tests/fixtures/ä.json
+run_plan 'DATA_PATHS=tests/fixtures/*'
+assert_eq full "$(out mode)" "P12 mode"
+assert_eq "tests/fixtures/ä.json matches testmon data path tests/fixtures/*" "$(out reason)" "P12 reason"
+teardown_sandbox
+
+# U1 an unknown subcommand is refused with the usage line
+setup_sandbox
+run_capture bash "$SCRIPT" bogus
+assert_eq 1 "$RC" "U1 exit"
+assert_contains "$OUT" "::error::usage: testmon.sh <plan|decide>" "U1 usage"
+teardown_sandbox
+
+finish
