@@ -1,7 +1,7 @@
 ---
 Date: 2026-12-16
 Last revised: 2026-12-16
-Status: Draft for review
+Status: Plan-ready
 Branch: feat/20-skip-post-merge-if-tested
 Roadmap: KayGHD/KayGHD#20 (companion: #21, pytest-testmon)
 Effort: about 4 days (see §8)
@@ -66,7 +66,7 @@ All verified this session by Read/Bash against the worktree at `5bf399f` unless 
   summary` (`:441`, `if: ${{ always() && inputs.coverage }}`), `Upload coverage and pyright
   reports` (`:459`, `if: ${{ always() }}`, `actions/upload-artifact@v7`, name `reports`, files
   `coverage.json`, `pyright.json`, `retention-days: 14`, `if-no-files-found: ignore`; no `id`).
-- Summary convention: `>> "$GITHUB_STEP_SUMMARY"` (`:316`, `:323`, `:457`).
+- Summary convention: `>> "$GITHUB_STEP_SUMMARY"` (`:316`, `:323`) and `tee -a "$GITHUB_STEP_SUMMARY"` (`:457`).
 - `jq` is already used (`:304`, `:312`, `:452`).
 
 ### 3.2 python-lint.yml
@@ -75,8 +75,8 @@ All verified this session by Read/Bash against the worktree at `5bf399f` unless 
   (`:50-53`, `fail-fast: false`).
 - Steps (`:55-108`): `actions/checkout@v7`, `Install uv`, `Persistent uv cache (self-hosted)`
   (gated `contains(inputs.runs-on, 'self-hosted')`, `:69`), `Set up Python …`, `Create CI venv`,
-  `Install lint tools`, `ruff (lint)` (`:90`), `black --check` (`:94`), `Install repo for pyright`
-  (`:103`), `pyright` (`:107`). It never checks out the shared scripts and never uses
+  `Install lint tools`, `ruff (lint)` (`:89`, `if` `:90`), `black --check` (`:93`, `if` `:94`),
+  `Install repo for pyright` (`:102`, `if` `:103`), `pyright` (`:106`, `if` `:107`). It never checks out the shared scripts and never uses
   `job.workflow_*`.
 
 ### 3.3 rust-pyo3.yml
@@ -146,8 +146,9 @@ All verified this session by Read/Bash against the worktree at `5bf399f` unless 
   `repository`, `run-id`.
 - `job` context (docs.github.com "Contexts"): `job.workflow_sha`, `job.workflow_repository` refer
   to the reusable workflow's file; `github.workflow_ref` is "the ref path to the workflow", of the
-  form `owner/repo/.github/workflows/<file>@<ref>` (the caller's file: `job.workflow_ref` is
-  documented as the one that differs for reusable workflows). The docs do not say whether the
+  form `owner/repo/.github/workflows/<file>@<ref>`. In a called workflow "the `github` context is
+  always associated with the caller workflow" (docs.github.com, "Reusing workflow
+  configurations", fetched this session), so `github.workflow_ref` names the caller's file. The docs do not say whether the
   `inputs` context carries defaults, nor what `matrix` is in a non-matrix job.
 - actionlint 1.7.12 (spike, this session): `${{ toJSON(matrix) }}` in a non-matrix job and
   `${{ always() && steps.s.outputs.skip != 'true' }}` lint clean; `job.workflow_file_path` is
@@ -211,28 +212,36 @@ One file, three subcommands, house pattern of `.github/scripts/*.sh` (run as `ba
 .kayghd-ci/.github/scripts/skip-if-tested.sh <sub>`). It never fails the job by itself on a lookup
 path: `find` and `decide` exit 0 on every handled outcome, and their steps carry
 `continue-on-error: true` so an unhandled error is also a full run (§4.6). The token is passed as
-`GH_TOKEN` and only ever goes into a curl `Authorization` header; the script never runs with
-`set -x` and never prints the environment.
+`GH_TOKEN` and only ever goes into a curl `Authorization` header, passed on stdin (`-H @-`) or
+from a mode-600 file under `$RUNNER_TEMP` (`--config`), never as an argv word: argv is readable
+by other jobs of a shared runner user through `/proc/*/cmdline`, and `tests/fakebin/curl:5` logs
+argv, which case S1 checks. The script never runs with `set -x` and never prints the environment.
 
 API client: **curl + jq**, not `gh`. `curl` is already a documented self-hosted requirement
 (README "Self-hosted runners", `README.md:70`) and `jq` is already used by python-test
 (`:304`); `gh` is present on remote-gpu (§3.6) but nowhere documented as a runner requirement,
 and the existing test fakebin already fakes `curl`. Missing `curl`, `jq`, `git` or `sha256sum` is a
-full run with the tool named (§4.6). README's self-hosted requirements gain `jq` (and keep
-`sha256sum`, which this script also uses).
+full run with the tool named (§4.6). Today README states `curl`/`sha256sum` only for rust-pyo3
+and native-package (`README.md:70`, `:78`); python-lint also runs on light runners. So the README
+gains a general self-hosted note for all three workflows: `curl`, `jq` and `sha256sum` are
+needed for skips, and their absence only turns skips off (§4.10).
 
 Environment contract (set by the step, §4.5): `SKIP_IF_TESTED`, `TESTED_JOB`, `TESTED_INPUTS`
 (`${{ toJSON(inputs) }}`), `TESTED_MATRIX` (`${{ toJSON(matrix) }}`), `WF_REPO`, `WF_SHA`,
 `GH_TOKEN` (`${{ github.token }}`), `DEFAULT_BRANCH` (`${{ github.event.repository.default_branch
-}}`), plus the runner's own `GITHUB_EVENT_NAME`, `GITHUB_REF`, `GITHUB_SHA`, `GITHUB_REPOSITORY`,
-`GITHUB_API_URL`, `GITHUB_WORKFLOW_REF`, `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `RUNNER_TEMP`,
+}}`), `CALLER_WORKFLOW_REF` (`${{ github.workflow_ref }}`, the caller's file per §3.6), plus the
+runner's own `GITHUB_EVENT_NAME`, `GITHUB_REF`, `GITHUB_SHA`, `GITHUB_REPOSITORY`,
+`GITHUB_API_URL`, `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `RUNNER_TEMP`,
 `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`. All scratch files live under `$RUNNER_TEMP/kayghd-tested/`.
 
 **`find`** (every event):
+Every non-match writes two outputs: `reason=<code>` (§4.6 table) and `reason-detail=<text>` (the
+HTTP code, curl exit status, record count and caller path, or tool name the §4.6 text needs).
+
 1. Compute the preimage and record name (§4.2); write the preimage to
    `$RUNNER_TEMP/kayghd-tested/preimage.json`; output `record-name`. If it cannot (tool missing,
-   `git` fails, `TESTED_INPUTS` not JSON), output `record-name=` empty, `match=false`,
-   `reason=<R-tool|R-key>`.
+   `git` fails, `TESTED_INPUTS` not JSON, `WF_REPO` or `WF_SHA` empty), output `record-name=`
+   empty, `match=false`, `reason=<R-tool|R-key>`.
 2. Unless `GITHUB_EVENT_NAME == push` and `GITHUB_REF == refs/heads/$DEFAULT_BRANCH` (R9): output
    `match=false`, `scope=off-default` and stop (log one line, no summary).
 3. If `SKIP_IF_TESTED != true`: `match=false`, `reason=R-off`, stop.
@@ -243,28 +252,44 @@ Environment contract (set by the step, §4.5): `SKIP_IF_TESTED`, `TESTED_JOB`, `
    under a predictable name), sorted by `created_at` descending; at most the first 5 are checked.
    None → `R-none`.
 6. For each candidate, `GET …/actions/runs/<workflow_run.id>`; accept the first whose `event ==
-   pull_request`, `repository.full_name == $GITHUB_REPOSITORY` and `path` equals the caller
-   workflow path parsed from `GITHUB_WORKFLOW_REF` (strip `$GITHUB_REPOSITORY/` and `@<ref>`).
-   None accepted → `R-reject` (with the count).
-7. `GET …/actions/runs/<run id>/artifacts?name=reports`: its non-expired artifact's id, if any,
-   is the run's `reports` id (artifact names are unique within a run).
-8. Output `match=true`, `run-id`, `run-url` (`html_url`), `run-number`, `record-id`,
+   pull_request`, `repository.full_name == $GITHUB_REPOSITORY`, `path` equals the caller
+   workflow path parsed from `CALLER_WORKFLOW_REF` (strip `$GITHUB_REPOSITORY/` and `@<ref>`),
+   and `run_attempt` (the run's latest attempt) equals the record's attempt — read from the
+   record by `decide` (step 5), so `find` outputs `run-attempt` for it. None accepted →
+   `R-reject` (with the count in `reason-detail`). The caller path comes from the `github`
+   context, sourced in §3.6; were it wrong, every lookup would end `R-reject`, a full run.
+7. `GET …/actions/runs/<run id>/artifacts?name=reports`: the newest non-expired artifact by
+   `created_at`, if any, is the run's `reports` id. Uniqueness of names within a run is not
+   relied on: `download-artifact` lists with `latest: true`
+   (`src/download-artifact.ts:126-128` at `9000827`), so an id it drops ends in `R-reports`, a
+   false full run only (s8, accepted).
+8. Output `match=true`, `run-id`, `run-url` (`html_url`), `run-number`, `run-attempt`, `record-id`,
    `reports-id` (may be empty), `artifact-ids` (`<record-id>` or `<record-id>,<reports-id>`).
 
 **`decide`** (every event; reads `find`'s outputs and the download step's outcome via env
-`FIND_OUTCOME`, `MATCH`, `REASON`, `DOWNLOAD_OUTCOME`, `RUN_URL`, `RUN_NUMBER`, `REPORTS_ID`,
-`RECORD_NAME`):
-1. Off the default-branch push path (`scope=off-default`, or `FIND_OUTCOME != success` off that
-   path): `skip=false`, no summary.
+`DEFAULT_BRANCH`, `FIND_OUTCOME`, `MATCH`, `SCOPE`, `REASON`, `REASON_DETAIL`,
+`DOWNLOAD_OUTCOME`, `RUN_URL`, `RUN_NUMBER`, `RUN_ATTEMPT`, `REPORTS_ID`, `RECORD_NAME`). It
+computes everything first and writes all its outputs (`skip`, `reports-dir`) in one append to
+`$GITHUB_OUTPUT` as its last action, so a crash part-way leaves no `skip=true` without its
+`reports-dir`:
+1. Off the default-branch push path, judged from `GITHUB_EVENT_NAME`, `GITHUB_REF` and
+   `DEFAULT_BRANCH` itself (not from `SCOPE`, which a crashed `find` never wrote): `skip=false`,
+   no summary.
 2. `FIND_OUTCOME != success` → `skip=false`, reason `R-api` ("the lookup step failed").
 3. `MATCH != true` → `skip=false`, summary with `REASON`.
 4. `DOWNLOAD_OUTCOME != success` → `R-dl`.
-5. Locate the record file `kayghd-tested.json` under `$RUNNER_TEMP/kayghd-tested/in/` (either at
-   the root or in `<record-name>/`: the layout of a one-id download is not documented —
-   `[unspiked — §7 row 2]`). Its `preimage` must equal the local preimage (byte equality of the
-   `jq -S -c` form) → else `R-mismatch`.
+5. Locate the record file. Layout, from `actions/download-artifact` `src/download-artifact.ts:187-194`
+   (at `9000827`): when exactly one artifact is found it extracts into `path` itself, otherwise
+   each into `path/<artifact name>/`; an id not found only warns (`:139-144`). So the record is
+   `in/kayghd-tested.json` (one artifact) or `in/<record-name>/kayghd-tested.json` (two), and the
+   reports are `in/reports/` (two) — when only one of two ids was found, it sits at `in/` root.
+   No record file in either place → `R-dl` with detail `record file absent`. Its `preimage` must
+   equal the local preimage (byte equality of the `jq -S -c` form) → else `R-mismatch`; its
+   `run_attempt` must equal `RUN_ATTEMPT` (the cited run's latest attempt) → else `R-mismatch`
+   with detail `a later attempt of the PR run`.
 6. Record field `reports_artifact_id`: empty → no re-publish. Non-empty → must equal `REPORTS_ID`
-   and `$RUNNER_TEMP/kayghd-tested/in/reports/` must hold at least one file → else `R-reports`.
+   and `$RUNNER_TEMP/kayghd-tested/in/reports/` must hold at least one file (when only one
+   artifact was found, the root holds the record, so this fails) → else `R-reports`.
 7. Output `skip=true` and `reports-dir` (the `reports/` dir, or empty); write the skip summary.
 
 **`record`** (`pull_request` only, after every other step succeeded; env adds `REPORTS_ID` from
@@ -281,8 +306,8 @@ the `reports` upload step's `artifact-id`, empty in the two workflows without on
 
 - One artifact per successful `pull_request` job, named `kayghd-tested-<key>`, holding
   `kayghd-tested.json` (§4.3 `record`), uploaded zipped by `actions/upload-artifact@v7` with
-  `retention-days: 14` (the `reports` retention, `python-test.yml:467`: a record never outlives
-  the reports it points to), `overwrite: true` (a re-run attempt, or two identical calls in one
+  `retention-days: 14` (the `reports` retention, `python-test.yml:467`; uploaded minutes after
+  the reports, a record expires within minutes of them, and that gap is an `R-reports` full run), `overwrite: true` (a re-run attempt, or two identical calls in one
   run, replaces it), `if-no-files-found: error`.
 - Lookup is the documented repo-wide `?name=` filter (§4.3 `find` 4), then a run check (`find`
   6). The job summary of the PR run is not read: no read API was found (research premise 4).
@@ -292,6 +317,16 @@ the `reports` upload step's `artifact-id`, empty in the two workflows without on
   not make this job's tested state untested, and that job reruns on push anyway.
 - Expired or deleted records, and PRs merged more than 14 days after their last green run, give a
   full run (`R-none`).
+- A record from a green attempt is void once a later attempt of that run exists (`decide` 5
+  compares `run_attempt`): a failed re-run voids it, and a re-run of other jobs only costs a
+  false full run. Host and runner-image drift between the PR run and the push (e.g. the
+  library a `host-matched` command reads, a new hosted image) is outside the key and accepted,
+  as the issue's Costs section accepts it.
+- **Trust model.** Any same-repository `pull_request` run of the caller workflow path is trusted
+  to record. Those runs are started by people with write access to the caller repo, who can
+  already change the default branch's CI; such an author could make a PR run upload a record for
+  any tree (the preimage is computable) and get a later push of that tree skipped. Fork PRs never
+  count (`find` 5: `head_repository_id != repository_id`).
 
 ### 4.5 Skip mechanics and guarded steps (R6)
 
@@ -303,6 +338,7 @@ Five new steps, identical in every job except `env.TESTED_JOB` (checked, §5.2):
         continue-on-error: true
         env:
           SKIP_IF_TESTED: ${{ inputs.skip-if-tested }}
+          CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
           TESTED_JOB: python-test.yml:test          # per job, §4.2
           TESTED_INPUTS: ${{ toJSON(inputs) }}
           TESTED_MATRIX: ${{ toJSON(matrix) }}
@@ -326,8 +362,14 @@ Five new steps, identical in every job except `env.TESTED_JOB` (checked, §5.2):
       - name: Skip if tested
         id: tested
         continue-on-error: true
-        env: {FIND_OUTCOME: …, MATCH: …, REASON: …, SCOPE: …, DOWNLOAD_OUTCOME: ${{ steps.tested-download.outcome }}, RUN_URL: …, RUN_NUMBER: …, REPORTS_ID: …, RECORD_NAME: …}
-        run: bash .kayghd-ci/.github/scripts/skip-if-tested.sh decide
+        env: {DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}, FIND_OUTCOME: ${{ steps.tested-find.outcome }}, MATCH: …, REASON: …, REASON_DETAIL: …, SCOPE: …, DOWNLOAD_OUTCOME: ${{ steps.tested-download.outcome }}, RUN_URL: …, RUN_NUMBER: …, RUN_ATTEMPT: …, REPORTS_ID: …, RECORD_NAME: …}
+        run: |
+          s=.kayghd-ci/.github/scripts/skip-if-tested.sh
+          if [[ -f "$s" ]]; then exec bash "$s" decide; fi
+          # no shared scripts (job.workflow_* empty, §4.5): full run, named on a default-branch push
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo '### Ran in full: this runner gives no `job.workflow_sha`/`job.workflow_repository`, so the shared scripts were not checked out.' >> "$GITHUB_STEP_SUMMARY"
+          fi
       # … the job's own steps, each guarded …
       - name: Record the tested state
         if: ${{ success() && github.event_name == 'pull_request' }}
@@ -346,7 +388,7 @@ Five new steps, identical in every job except `env.TESTED_JOB` (checked, §5.2):
           if-no-files-found: error
 ```
 
-(The `env: {…}` lines above are shorthand for the listed keys mapped from `steps.tested-find.outputs.*`; the plan writes them out.) A failed record or upload never fails a PR job: the cost is a later full run.
+(The `env: {…}` lines above are shorthand: each `…` is the same-named `steps.tested-find.outputs.*` value (`REASON_DETAIL` ← `reason-detail`, `RUN_ATTEMPT` ← `run-attempt`, and so on); the plan writes them out. `Find` and the two record steps run `bash .kayghd-ci/…` directly: with no shared scripts they fail under `continue-on-error`, `Find`'s outputs stay empty, and the upload step is skipped by its `record-name != ''` test.) A failed record or upload never fails a PR job: the cost is a later full run.
 
 `REPORTS_ID` for the record step must be identical across jobs for the parity check: python-test
 uses `${{ steps.reports.outputs.artifact-id }}` and the others have no step `reports`, where the
@@ -369,8 +411,11 @@ baseline `if`.
 
 - **python-test.yml `test`**: order becomes `Check GPU lock inputs` (unchanged, unguarded: input
   validation stays fail-fast), `actions/checkout@v7` (unchanged), `Locate this workflow's commit`
-  and `Check out the shared scripts` with their `if` **removed** (they now run on every call, as
-  in rust-pyo3 `:111-129`; the find step needs the script and `job.workflow_sha`), `Find …`,
+  unchanged (still gated on the native inputs, so a native call still fails loud without
+  `job.workflow_*`), `Check out the shared scripts` with its `if` widened to `${{
+  inputs.native-package != '' || inputs.native-module != '' || (job.workflow_sha != '' &&
+  job.workflow_repository != '') }}` (s5: on a runner without `job.workflow_*` a non-native
+  call checks out nothing and runs in full, never fails), `Find …`,
   `Download …`, `Skip if tested`, then the 14 baseline steps from `Install uv` to `Upload coverage
   and pyright reports`, all guarded; the upload step also gains `id: reports`. Then **`Re-publish
   the PR run's reports`** (`if: ${{ steps.tested.outputs.skip == 'true' &&
@@ -379,8 +424,9 @@ baseline `if`.
   error`), then `Record the tested state`, `Upload the tested record`. The re-published artifact
   has `coverage.json`/`pyright.json` at its root, the layout the baseline upload gives (two files
   from the workspace root), so PenStock's and parsim's `coverage-gates` read it unchanged (R3).
-- **python-lint.yml `lint`**: after `actions/checkout@v7`, add `Locate this workflow's commit` and
-  `Check out the shared scripts` (copies of python-test's, no `if`), the three decision steps,
+- **python-lint.yml `lint`**: after `actions/checkout@v7`, add `Check out the shared scripts` (a
+  copy of python-test's except `if: ${{ job.workflow_sha != '' && job.workflow_repository != ''
+  }}`; no `Locate` step, which exists only to fail loud), the three decision steps,
   then the 9 baseline steps guarded, then the two record steps. `.github/actionlint.yaml` gains a
   `'**/python-lint.yml'` entry with the same ignore line.
 - **rust-pyo3.yml `rust` and `python`**: after `Check out the shared scripts`, the three decision
@@ -390,11 +436,16 @@ baseline `if`.
 Accepted trade-offs: a skipped push run saves no cache on GitHub-hosted runners (setup-uv cache,
 rust-cache `save-if` on the default branch), so later PRs restore an older cache; a skipped job
 still pays the workspace checkout and the shared-scripts checkout (seconds), because the tree is
-read from the checkout. python-test and python-lint callers without native inputs now run
-`Locate this workflow's commit`, which fails loud when the runner gives no `job.workflow_sha`;
-the docs mark `job.workflow_*` unavailable only on GitHub Enterprise Server (§3.6), and
-rust-pyo3 has required it unconditionally since it shipped (`rust-pyo3.yml:111-120`), so no
-github.com caller is affected.
+read from the checkout. Two changes every caller sees: (1) until it adds `actions: read`, each
+default-branch push summary gains `Ran in full: … add actions: read` (every current caller is
+`contents: read` only, §3.5); (2) `.kayghd-ci/` (the KayGHD root files plus `.github/scripts`,
+from the sparse checkout) now sits in every python-test and python-lint workspace, where
+ruff, black, pyright, pytest and tests that walk Markdown (parsim's `test.yml` comment says its
+tests read Markdown) can see it; this already holds for native-input callers today
+(`python-test.yml:174-182`). No current python-test caller sets native inputs and no repo calls
+rust-pyo3, so `job.workflow_*` is unexercised on lappy and remote-gpu-light runners; with the
+widened `if` above, a runner that lacks it gets a full run, and Stage B (§5.4) records whether
+remote-gpu provides it.
 
 ### 4.6 Fail-open paths (R2) and summary text
 
@@ -419,13 +470,13 @@ Set `skip-if-tested: false` to always run in full.
 |---|---|---|
 | R-off | input false | `` `skip-if-tested` is false. `` |
 | R-tool | `curl`/`jq`/`git`/`sha256sum` missing | `` `<tool>` is not on the runner's PATH. `` |
-| R-key | preimage not computable | `the tested-state key could not be computed (<detail>).` |
+| R-key | preimage not computable (incl. empty `job.workflow_*`) | `the tested-state key could not be computed (<detail>).` |
 | R-perm | 403/404 on the artifacts list | `` the job token cannot read Actions (HTTP <code>): add `actions: read` to the calling workflow's `permissions`. `` |
 | R-api | other HTTP error, curl error, bad JSON, or the find step failed | `the record lookup failed (<HTTP code \| curl exit n \| step failed>).` |
 | R-none | no candidate | `no pull_request run recorded this tree with this workflow revision, job and inputs (a direct push, a base that moved before the merge, a shared-workflow move, or an expired record).` |
 | R-reject | candidates, none valid | `` <n> record(s) found, none from a same-repository pull_request run of `<caller path>`. `` |
-| R-dl | download step not success | `the PR run's record or reports could not be downloaded.` |
-| R-mismatch | preimage differs | `the PR run's record does not match this job's key.` |
+| R-dl | download step not success, or no record file after it | `the PR run's record or reports could not be downloaded (<detail>).` |
+| R-mismatch | preimage differs, or a later attempt of the PR run exists | `the PR run's record does not match this job's key (<detail>).` |
 | R-reports | record names reports that are gone | `` the PR run's `reports` artifact is missing. `` |
 
 ### 4.7 Permissions
@@ -458,15 +509,18 @@ retention. Same tree → same `coverage.json`, so the push-run floor ratchet is 
 
 Add a section "Skipping the post-merge run" (all three workflows): the input row, the
 `actions: read` requirement, what is compared, the summary, the fail-open behaviour, the 14-day
-window, and that `jq` joins `curl` and `sha256sum` in the self-hosted PATH requirements
-(`README.md:70`).
+window, and a general self-hosted note for all three workflows (not inside the rust-pyo3
+section at `README.md:70`): `curl`, `jq` and `sha256sum` on the runner `PATH` for skips;
+without them the job runs in full.
 
 ### 4.11 Rollout (post-merge, not part of the code change)
 
 `v2` moves only after one caller has shown correct skips (user). After the merge:
 1. A PenStock PR adds `actions: read` and pins `test.yml`/`lint.yml` to the merge commit SHA.
 2. Observe on PenStock `master` at least two pushes that skip with a summary naming the right PR
-   run (URL opens the PR's last green run; tree equals `git rev-parse <push sha>^{tree}`), and
+   run (URL opens the PR's last green run; tree equals `git rev-parse <push sha>^{tree}`; the
+   summary's test merge commit equals the merge commit in that PR run's `test` checkout log, and
+   `gh api repos/KayGHD/PenStock/git/commits/<that sha> --jq .tree.sha` equals the push tree), and
    `coverage-gates` green on those pushes; and one push that runs full with a correct reason
    (e.g. a merge whose base moved).
 3. Move `v2` to the merge commit; PenStock repins to `@v2` (keeping `actions: read`).
@@ -511,9 +565,14 @@ substituted).
 | D5 | valid record, `reports_artifact_id` empty | `skip=true`, `reports-dir=`; summary contains `published no \`reports\`` |
 | D6 | record at `in/<record-name>/kayghd-tested.json` vs `in/kayghd-tested.json` | both found (D4 passes in both layouts) |
 | D7 | `FIND_OUTCOME=failure` on the default-branch push | `skip=false`; R-api `step failed` |
+| D7b | `FIND_OUTCOME=failure`, event `pull_request`, no `SCOPE` | `skip=false`; summary empty |
+| D8 | download success, two ids, only `in/coverage.json` present (record id not found) | `skip=false`; R-dl `record file absent` |
+| D9 | valid record with `run_attempt` 1, `RUN_ATTEMPT=2` | `skip=false`; R-mismatch `a later attempt` |
+| D10 | static, over the script text | the `decide` function holds exactly one write to `$GITHUB_OUTPUT` (one grouped append, §4.3 `decide`) |
+| K5 | `WF_SHA=` empty | `record-name=` empty; R-key naming `job.workflow_sha` |
 | R1 | `record`, event `pull_request`, `REPORTS_ID=123` | file parses with `jq`; `.preimage` equals `find`'s preimage; `.commit == $GITHUB_SHA`; `.reports_artifact_id == "123"` |
 | T1 | `PATH` without `jq` (a dir of symlinks to every other needed tool) | `find` exit 0, `record-name=`, R-tool naming `jq` |
-| S1 | any case | `$CALLS_LOG` and `$OUT` never contain the `GH_TOKEN` value |
+| S1 | every case with a `GH_TOKEN` value | `$CALLS_LOG` (curl argv) and `$OUT` never contain the `GH_TOKEN` value; the fake curl records the header it read from stdin/`--config` in a separate file, which does |
 
 ### 5.2 Static checks
 
@@ -523,12 +582,15 @@ substituted).
   baseline inputs plus exactly `skip-if-tested` with the §4.1 spec, nothing else added, removed or
   changed; (2) per job, the step list equals the baseline list with the new steps inserted at the
   §4.5 positions; every baseline step equals its baseline copy except: `if` equals the guarded
-  form (§4.5, string-exact) for steps after `Skip if tested`; the two shared-script steps in
-  python-test have no `if`; python-test's upload step gains only `id: reports`; (3) job keys and
+  form (§4.5, string-exact) for steps after `Skip if tested`; python-test's `Locate this
+  workflow's commit` is unchanged and its `Check out the shared scripts` has exactly the widened
+  `if` of §4.5; python-lint gains `Check out the shared scripts` with exactly its §4.5 `if` and
+  no `Locate` step; python-test's upload step gains only `id: reports`; (3) job keys and
   workflow-level keys unchanged. Same header rule as the retired check: the next change to any of
   the three rebaselines it or retires it.
-- **Extend** `tests/check-shared-steps.sh`: the two shared-script steps also in python-lint
-  `lint`; the five new steps equal key-for-key across python-test `test`, python-lint `lint`,
+- **Extend** `tests/check-shared-steps.sh`: `Check out the shared scripts` also in python-lint
+  `lint`, equal except `if` (`Locate this workflow's commit` stays required only in python-test
+  and rust-pyo3); the five new steps equal key-for-key across python-test `test`, python-lint `lint`,
   rust-pyo3 `rust` and `python`, except `env.TESTED_JOB`, which must equal
   `<workflow file>:<job id>`; the `HOSTED_ONLY` assertion (`:128-132`) compares against the
   guarded form.
@@ -556,20 +618,22 @@ is not acceptable. So verification has two stages.
 **Stage A — private probe repo, real default-branch pushes.** Create `KayGHD/skip-if-tested-probe`
 (private, per the org rule). Content: the tree of `KayGHD/kayghd-toolkit` at its `main` HEAD (a
 real python-test caller with a `coverage-gates` job that downloads `reports`, no private deps), its
-`test.yml` and `lint.yml` with `runs-on` set to `["ubuntu-latest"]` (the self-hosted runners are
-repo-scoped, so the probe has none), pins changed to `@feat/20-skip-post-merge-if-tested`,
+`test.yml` and `lint.yml` with every self-hosted `runs-on` — the shared-workflow calls' `runs-on`
+inputs and the direct jobs (`coverage-gates`, `shell`) — set to `ubuntu-latest` (the
+self-hosted runners are repo-scoped, so the probe has none; a direct job that cannot run there
+is dropped and named in the verification report), pins changed to `@feat/20-skip-post-merge-if-tested`,
 `permissions: {contents: read, actions: read}`, `lint.yml` with `python-versions:
 '["3.12","3.13"]'`, a second `python-test.yml` call shaped like parsim's `examples` (coverage on,
 report renamed, `pyright-ratchet: false`), and a `rust.yml` calling `rust-pyo3.yml` over the real
-PyO3 crate copied from `KayGHD/tcs-patterns` `rust/` (`check-manifests: rust/Cargo.toml`) with a
-root `rust-toolchain.toml` (the caller contract) — no KayGHD repo calls `rust-pyo3.yml` today
+PyO3 crate copied from `KayGHD/tcs-patterns` `rust/` (`check-manifests: rust/Cargo.toml`, `python-project: rust`, so job `python` records and skips
+too) with a root `rust-toolchain.toml` (the caller contract) — no KayGHD repo calls `rust-pyo3.yml` today
 (§3.5), so a copied real crate is the closest real surface. GitHub-hosted minutes are spent (small).
 
 | Step | Action | Expected |
 |---|---|---|
 | A1 | initial push to `main` | every job runs full; summary `Ran in full: no pull_request run recorded…` |
-| A2 | PR from a same-repo branch, one-line change; let it go green | every job green; run artifacts include one `kayghd-tested-*` per job (test, examples, lint ×2, rust) plus `reports`; no summary block from `decide` |
-| A3 | squash-merge A2 with the base unmoved | every job concludes `success` with the skip summary citing A2's run URL; tree in the summary = `git rev-parse <merge sha>^{tree}`; `test`'s push run has artifact `reports` with A2's files; `examples` has none; `coverage-gates` green; no `uv sync`/`pytest`/`cargo` lines in the logs |
+| A2 | PR from a same-repo branch, one-line change; let it go green | every job green; run artifacts include one `kayghd-tested-*` per job (test, examples, lint ×2, rust, python) plus `reports`; no summary block from `decide` |
+| A3 | squash-merge A2 with the base unmoved | every job concludes `success` with the skip summary citing A2's run URL; tree in the summary = `git rev-parse <merge sha>^{tree}`; the summary's test merge commit equals the merge commit in A2's `test` checkout log, and `gh api repos/KayGHD/skip-if-tested-probe/git/commits/<that sha> --jq .tree.sha` equals the same tree (an independent check that the PR run tested this tree); `test`'s push run has artifact `reports` with A2's files; `examples` has none; `coverage-gates` green; no `uv sync`/`pytest`/`cargo` lines in the logs |
 | A4 | two PRs from the same base; merge one, then the other without updating it | the second push runs full with `R-none` |
 | A5 | drop `actions: read` from `test.yml` (direct push), then repeat A2/A3 | the A3-equivalent push runs full, job green, summary R-perm with the HTTP code |
 | A6 | `skip-if-tested: false` on the `test` call, repeat A2/A3 | `test` runs full with R-off; lint and rust still skip |
@@ -604,7 +668,7 @@ moves.
 | # | Question | Resolution |
 |---|---|---|
 | 1 | Is `GITHUB_JOB` in a called workflow the callee job id? | Sidestepped: `TESTED_JOB` literal per job (§4.2). |
-| 2 | Layout of a `download-artifact` with `artifact-ids` naming one or two artifacts | `[unspiked]`: `decide` accepts the record at the root or under `<record-name>/`; reports expected under `reports/` (two ids → per-name subdirs, the documented default without `merge-multiple`). Stage A3 confirms; a different layout is a script fix found before merge. |
+| 2 | Layout of a `download-artifact` with `artifact-ids` naming one or two artifacts | Settled from source (`src/download-artifact.ts:187-194` at `9000827`): one found artifact → `path` root, two → `path/<name>/`; a missing id only warns. `decide` 5–6 handle both, and a missing record file is `R-dl`. |
 | 3 | Does a `contents: read` token get 403 or 404 on the artifacts list? | `[unspiked]`: both map to R-perm. Stage A5 records which. |
 | 4 | What `toJSON(matrix)` is in a non-matrix job | Irrelevant to correctness (same on PR and push). |
 | 5 | `steps.reports.outputs.artifact-id` in jobs with no step `reports` | Expected empty; if actionlint rejects it, `env.REPORTS_ID` joins `TESTED_JOB` as the parity exception (§4.5). |
@@ -622,3 +686,23 @@ moves.
 | 5 | Stage A probe and Stage B PenStock verification (§5.4) | 1 d |
 
 ## Review triage
+
+Round 1 (`spec-review-r1/triage.jsonl`, reviewed at `8c1fe69`; ids are line numbers, kept findings only):
+
+- s1: applied — §5.4 A3 and §4.11 step 2: test merge commit checked against the PR run's checkout log, its tree via `gh api …/git/commits/<sha>` against the push tree.
+- s2: applied — §4.3 `decide` env (`DEFAULT_BRANCH`, `SCOPE`) and step 1 judges the push path itself; §4.5 decide step env; case D7b.
+- s3: applied — §4.3 `find` emits `reason-detail`, `decide` reads `REASON_DETAIL`; §4.6 texts take `<detail>`.
+- s4: applied — §4.3 token on stdin (`-H @-`) or a mode-600 `--config` file, never argv; case S1 reworded.
+- s5: applied — §4.5: python-test `Locate` stays native-gated, shared-scripts checkout widened to run only when `job.workflow_*` is non-empty, python-lint gets no `Locate`; `decide` step writes a named full-run summary when the scripts are absent; `find` 1 maps empty `WF_*` to R-key (case K5); GHES-only claim removed; §5.2 checks updated.
+- s6: applied — §5.4 Stage A: every self-hosted `runs-on` (calls and direct jobs `coverage-gates`, `shell`) set to `ubuntu-latest`, a job that cannot run is dropped and named.
+- s7: applied — §4.3 `decide` 5–6 and §7 row 2 settled from `actions/download-artifact` `src/download-artifact.ts:187-194` at `9000827`; missing record file is R-dl (case D8).
+- s8: applied (accepted, noted) — §4.3 `find` 7 picks the newest `reports` and notes the `latest: true` false-full-run case.
+- s9: applied — §4.3 API-client paragraph and §4.10: a general self-hosted note for all three workflows.
+- s10: applied — §4.5 accepted trade-offs list the R-perm summary line and the `.kayghd-ci/` workspace dir.
+- s11: applied — §4.4 retention sentence corrected.
+- s12: applied — §4.3 `decide` writes all outputs in one final append; case D10.
+- s13: applied — §5.4 Stage A `python-project: rust`; A2 expects a `python` record.
+- s14: applied — §3.1 summary convention (`tee -a` at `:457`) and §3.2 step/`if` line numbers.
+- s15: applied (accepted) — §4.4 trust model paragraph.
+- s16: applied — §4.3 `find` 6/8 and `decide` 5 compare the record's `run_attempt` with the run's latest (case D9); §4.4 notes host/image drift as accepted.
+- s17: applied — §3.6 sources it: "the `github` context is always associated with the caller workflow" (docs.github.com "Reusing workflow configurations"); the step passes `CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}` explicitly.
