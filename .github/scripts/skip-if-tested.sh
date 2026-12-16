@@ -3,6 +3,7 @@
 # whose exact tree already passed on a pull request.
 #
 #   skip-if-tested.sh find
+#   skip-if-tested.sh record
 #
 # find: computes the tested-state key (the sha256 of a compact, key-sorted JSON preimage of the
 # tree, the shared workflow's repository and sha, the job, its inputs and its matrix leg) and
@@ -20,9 +21,16 @@
 #   R-api     "HTTP <code>", "curl exit <n>" or "HTTP <code>, unparsable JSON"
 #   R-reject  "<records listed> <caller workflow path>"
 #
+# record: writes $RUNNER_TEMP/kayghd-tested/out/kayghd-tested.json, the tested-state record of
+# a green pull_request job: the preimage object (the same one find keys on), the commit
+# (GITHUB_SHA), the run id and attempt as numbers, and reports_artifact_id (REPORTS_ID, a string,
+# empty when the job published no `reports`). Unlike find it fails loud (exit 1, cause on
+# stderr) when the record cannot be built.
+#
 # Environment: SKIP_IF_TESTED, TESTED_JOB, TESTED_INPUTS, TESTED_MATRIX, WF_REPO, WF_SHA,
 # GH_TOKEN, DEFAULT_BRANCH, CALLER_WORKFLOW_REF, plus the runner's GITHUB_EVENT_NAME, GITHUB_REF,
-# GITHUB_REPOSITORY, GITHUB_API_URL, RUNNER_TEMP, GITHUB_OUTPUT. The token never appears here
+# GITHUB_REPOSITORY, GITHUB_API_URL, RUNNER_TEMP, GITHUB_OUTPUT; record adds GITHUB_SHA,
+# GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT and REPORTS_ID. The token never appears here
 # outside an API request header, which curl reads from stdin, and is never printed.
 set -uo pipefail
 
@@ -218,10 +226,34 @@ find_record() {
   lookup "$name" "$dir"
 }
 
+# write_record: the record file of this job, built from the shared preimage.
+write_record() {
+  local tool dir
+  if tool=$(missing_tool); then
+    echo "skip-if-tested: record needs $tool" >&2
+    return 1
+  fi
+  preimage || {
+    echo "skip-if-tested: cannot record: $PREIMAGE_ERROR" >&2
+    return 1
+  }
+  dir="$RUNNER_TEMP/$SCRATCH_NAME/out"
+  mkdir -p "$dir"
+  jq -n --argjson preimage "$PREIMAGE" --arg commit "${GITHUB_SHA:-}" \
+    --argjson run_id "${GITHUB_RUN_ID:-}" --argjson run_attempt "${GITHUB_RUN_ATTEMPT:-}" \
+    --arg reports "${REPORTS_ID:-}" \
+    '{preimage: $preimage, commit: $commit, run_id: $run_id, run_attempt: $run_attempt,
+      reports_artifact_id: $reports}' >"$dir/kayghd-tested.json" || {
+    echo "skip-if-tested: cannot record: GITHUB_RUN_ID or GITHUB_RUN_ATTEMPT is not a number" >&2
+    return 1
+  }
+}
+
 case "${1:-}" in
   find) find_record ;;
+  record) write_record ;;
   *)
-    echo "usage: skip-if-tested.sh find" >&2
+    echo "usage: skip-if-tested.sh find|record" >&2
     exit 2
     ;;
 esac

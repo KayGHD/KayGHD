@@ -103,6 +103,15 @@ record_name() {
   out_value record-name
 }
 
+# make_record: runs `record` for a pull_request event in the case's workspace with a fresh
+# $GITHUB_OUTPUT; prints the path of the record file (call it in a command substitution, so $RC and
+# $OUT stay out of the caller).
+make_record() {
+  : >"$GITHUB_OUTPUT"
+  GITHUB_EVENT_NAME=pull_request run_capture bash "$SCRIPT" record
+  printf '%s' "$RUNNER_TEMP/kayghd-tested/out/kayghd-tested.json"
+}
+
 # K1 off the default branch: the record name is computed, no API call, no summary
 baseline
 run_find
@@ -433,6 +442,23 @@ run_find
 assert_eq 0 "$RC" "F13 exit"
 assert_eq R-none "$(out_value reason)" "F13 reason"
 assert_eq "" "$(runs_calls)" "F13 no runs/ call"
+teardown_sandbox
+
+# R1 record writes the preimage find computed, the run identity as numbers and the reports id
+baseline
+run_find
+export REPORTS_ID=123
+rec_file=$(make_record)
+[[ -s "$rec_file" ]] || fail "R1 no record file"
+assert_eq "$(jq -S -c . "$RUNNER_TEMP/kayghd-tested/preimage.json")" \
+  "$(jq -c .preimage "$rec_file")" "R1 preimage"
+assert_eq "$GITHUB_SHA" "$(jq -r .commit "$rec_file")" "R1 commit"
+assert_eq "number number" "$(jq -r '"\(.run_id|type) \(.run_attempt|type)"' "$rec_file")" "R1 types"
+assert_eq "777 1" "$(jq -r '"\(.run_id) \(.run_attempt)"' "$rec_file")" "R1 run"
+assert_eq '"123"' "$(jq -c .reports_artifact_id "$rec_file")" "R1 reports id"
+unset REPORTS_ID
+rec_file=$(make_record)
+assert_eq '""' "$(jq -c .reports_artifact_id "$rec_file")" "R1 empty reports id"
 teardown_sandbox
 
 finish
