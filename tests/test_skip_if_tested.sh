@@ -514,14 +514,16 @@ assert_eq '""' "$(jq -c .reports_artifact_id "$rec_file")" "R1 empty reports id"
 teardown_case
 
 # matched_case: push_case whose `find` matches a pull_request run with a `reports` artifact
-# (16977350605), and $RECORD, this job's record from `record` naming that reports id; $IN is the
+# (16977350605), and $RECORD, this job's record from `record` naming that reports id, built under
+# $RECORD_SHA (a commit other than the push's, as the PR run's test merge commit is); $IN is the
 # download directory, still empty.
+RECORD_SHA=0123456789abcdef0123456789abcdef01234567
 matched_case() {
   push_case
   route 200 "$LIST" artifacts.json '.artifacts |= .[:1] | .artifacts[].name = $rec'
   route 200 "$RUNS/49751464340" run-pr.json
   route 200 "$RUNS/49751464340/artifacts?name=reports" run-pr-reports.json
-  RECORD=$(REPORTS_ID=16977350605 make_record)
+  RECORD=$(GITHUB_SHA=$RECORD_SHA REPORTS_ID=16977350605 make_record)
   IN="$RUNNER_TEMP/kayghd-tested/in"
   run_find
 }
@@ -584,7 +586,9 @@ for layout in two one; do
   assert_contains "$sum" "Tree \`${tree:0:12}\` (commit \`${GITHUB_SHA:0:12}\`)" "D4 $layout tree"
   assert_contains "$sum" \
     "[test #421](https://github.com/KayGHD/PenStock/actions/runs/49747915600)" "D4 $layout run"
-  assert_contains "$sum" "at test merge commit \`${GITHUB_SHA:0:12}\`" "D4 $layout merge commit"
+  assert_eq "$RECORD_SHA" "$(jq -r .commit "$RECORD")" "D4 $layout record commit"
+  [[ $RECORD_SHA != "$GITHUB_SHA" ]] || fail "D4 $layout record sha equals the push sha"
+  assert_contains "$sum" "at test merge commit \`${RECORD_SHA:0:12}\`" "D4 $layout merge commit"
   assert_contains "$sum" "revision (\`${WF_SHA:0:12}\`), job \`python-test.yml:test\`" \
     "D4 $layout revision"
   assert_contains "$sum" "Its \`reports\` artifact was re-published." "D4 $layout re-published"
