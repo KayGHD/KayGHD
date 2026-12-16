@@ -52,14 +52,10 @@ force_full_reason() {
   local tmp err path glob line
   local -a changed=() globs=()
   tmp=$(mktemp -d)
-  if ! git rev-parse -q --verify 'HEAD^1' >/dev/null 2>&1 &&
-    ! git fetch --no-tags --depth=2 origin "$GITHUB_SHA" >/dev/null 2>"$tmp/err"; then
-    err=$(<"$tmp/err")
-    rm -rf "$tmp"
-    echo "changed files unavailable ($(one_line "$err"))"
-    return
-  fi
-  if ! git -c core.quotePath=false diff --name-only --no-renames -z 'HEAD^1' HEAD \
+  if ! {
+    git rev-parse -q --verify 'HEAD^1' >/dev/null 2>&1 ||
+      git fetch --no-tags --depth=2 origin "$GITHUB_SHA" >/dev/null 2>"$tmp/err"
+  } || ! git -c core.quotePath=false diff --name-only --no-renames -z 'HEAD^1' HEAD \
     >"$tmp/files" 2>"$tmp/err"; then
     err=$(<"$tmp/err")
     rm -rf "$tmp"
