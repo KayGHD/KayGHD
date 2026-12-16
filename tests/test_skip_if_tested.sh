@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # skip-if-tested.sh: the routed fake curl contract and the script's cases.
+# shellcheck disable=SC2016  # route's jq filters read $rec, bound by jq
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -231,6 +232,181 @@ assert_eq false "$(out_value match)" "F1 match"
 assert_eq R-off "$(out_value reason)" "F1 reason"
 assert_eq "" "$(out_value scope)" "F1 scope"
 assert_not_contains "$(<"$CALLS_LOG")" "curl" "F1 no curl"
+teardown_sandbox
+
+# route STATUS PATH_QUERY FIXTURE [JQ_FILTER]: serves FIXTURE (through JQ_FILTER, with $rec bound
+# to $REC) at PATH_QUERY with STATUS from the fake curl of push_case.
+route() {
+  local file
+  file="route-$(wc -l <"$FAKE_API_DIR/routes").json"
+  jq -c --arg rec "${REC:-}" "${4:-.}" "$FIXTURES/$3" >"$FAKE_API_DIR/$file"
+  printf '%s %s %s\n' "$1" "$2" "$file" >>"$FAKE_API_DIR/routes"
+}
+
+RUNS=/repos/KayGHD/PenStock/actions/runs
+
+# push_case: baseline, $REC from a pull_request `find`, then a push to the default branch whose
+# API calls go to the routed fake curl.
+push_case() {
+  baseline
+  REC=$(record_name)
+  LIST="/repos/KayGHD/PenStock/actions/artifacts?name=$REC&per_page=100"
+  export GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/master
+  export FAKE_API_DIR="$SANDBOX/api" FAKE_CURL_HEADERS="$SANDBOX/headers.log"
+  mkdir -p "$FAKE_API_DIR"
+  : >"$FAKE_API_DIR/routes"
+  : >"$FAKE_CURL_HEADERS"
+  : >"$CALLS_LOG"
+}
+
+# runs_calls: the actions/runs/ requests of $CALLS_LOG, in order.
+runs_calls() {
+  grep -oE 'actions/runs/[^ ]+' "$CALLS_LOG"
+}
+
+# F2 a 403 on the artifacts list: R-perm with the code
+push_case
+route 403 "$LIST" artifacts.json '.artifacts[].name = $rec'
+run_find
+assert_eq 0 "$RC" "F2 exit"
+assert_eq false "$(out_value match)" "F2 match"
+assert_eq R-perm "$(out_value reason)" "F2 reason"
+assert_eq 403 "$(out_value reason-detail)" "F2 detail"
+teardown_sandbox
+
+# F3 a curl failure: R-api with the curl exit status
+push_case
+export FAKE_CURL_EXIT=6
+run_find
+assert_eq 0 "$RC" "F3 exit"
+assert_eq false "$(out_value match)" "F3 match"
+assert_eq R-api "$(out_value reason)" "F3 reason"
+assert_eq "curl exit 6" "$(out_value reason-detail)" "F3 detail"
+teardown_sandbox
+
+# F3b another non-2xx on the artifacts list: R-api with the HTTP code
+push_case
+route 500 "$LIST" artifacts.json '.artifacts[].name = $rec'
+run_find
+assert_eq R-api "$(out_value reason)" "F3b reason"
+assert_eq "HTTP 500" "$(out_value reason-detail)" "F3b detail"
+teardown_sandbox
+
+# F4 no record of this name: R-none
+push_case
+route 200 "$LIST" run-lint-reports.json
+run_find
+assert_eq 0 "$RC" "F4 exit"
+assert_eq false "$(out_value match)" "F4 match"
+assert_eq R-none "$(out_value reason)" "F4 reason"
+assert_eq "" "$(runs_calls)" "F4 no runs/ call"
+teardown_sandbox
+
+# F5 a fork record (head repository differs) is never a candidate
+push_case
+route 200 "$LIST" artifacts.json \
+  '.artifacts |= .[:1] | .artifacts[].name = $rec
+   | .artifacts[0].workflow_run.head_repository_id = .artifacts[0].workflow_run.repository_id + 1'
+run_find
+assert_eq 0 "$RC" "F5 exit"
+assert_eq R-none "$(out_value reason)" "F5 reason"
+assert_eq "" "$(runs_calls)" "F5 no runs/ call"
+teardown_sandbox
+
+# F6 candidates are checked newest first; a push run is passed over for an older valid one
+push_case
+route 200 "$LIST" artifacts.json '.artifacts |= [.[2], .[0]] | .artifacts[].name = $rec'
+route 200 "$RUNS/49751464340" run-push.json
+route 200 "$RUNS/49747915600" run-pr.json
+route 200 "$RUNS/49747915600/artifacts?name=reports" run-pr-reports.json
+run_find
+assert_eq 0 "$RC" "F6 exit"
+assert_eq true "$(out_value match)" "F6 match"
+assert_eq "actions/runs/49751464340
+actions/runs/49747915600
+actions/runs/49747915600/artifacts?name=reports" "$(runs_calls)" "F6 call order"
+assert_eq 49747915600 "$(out_value run-id)" "F6 run-id"
+assert_eq 16977350605 "$(out_value record-id)" "F6 record-id"
+assert_eq 1 "$(out_value run-attempt)" "F6 run-attempt"
+teardown_sandbox
+
+# F7 a pull_request run of another workflow file: R-reject with the count and caller path
+push_case
+route 200 "$LIST" artifacts.json '.artifacts |= .[:1] | .artifacts[].name = $rec'
+route 200 "$RUNS/49751464340" run-lint-pr.json
+run_find
+assert_eq 0 "$RC" "F7 exit"
+assert_eq false "$(out_value match)" "F7 match"
+assert_eq R-reject "$(out_value reason)" "F7 reason"
+assert_eq "1 .github/workflows/test.yml" "$(out_value reason-detail)" "F7 detail"
+assert_eq "actions/runs/49751464340" "$(runs_calls)" "F7 call order"
+teardown_sandbox
+
+# F8 a match whose run has a reports artifact: both ids
+push_case
+route 200 "$LIST" artifacts.json '.artifacts |= .[:1] | .artifacts[].name = $rec'
+route 200 "$RUNS/49751464340" run-pr.json
+route 200 "$RUNS/49751464340/artifacts?name=reports" run-pr-reports.json
+run_find
+assert_eq 0 "$RC" "F8 exit"
+assert_eq true "$(out_value match)" "F8 match"
+assert_eq "" "$(out_value reason)" "F8 reason"
+assert_eq 49751464340 "$(out_value run-id)" "F8 run-id"
+assert_eq "https://github.com/KayGHD/PenStock/actions/runs/49747915600" "$(out_value run-url)" \
+  "F8 run-url"
+assert_eq 421 "$(out_value run-number)" "F8 run-number"
+assert_eq 1 "$(out_value run-attempt)" "F8 run-attempt"
+assert_eq 16979550746 "$(out_value record-id)" "F8 record-id"
+assert_eq 16977350605 "$(out_value reports-id)" "F8 reports-id"
+assert_eq 16979550746,16977350605 "$(out_value artifact-ids)" "F8 artifact-ids"
+assert_eq "actions/runs/49751464340
+actions/runs/49751464340/artifacts?name=reports" "$(runs_calls)" "F8 call order"
+assert_contains "$(<"$FAKE_CURL_HEADERS")" "Authorization: Bearer $GH_TOKEN" "F8 token in header"
+assert_not_contains "$(<"$CALLS_LOG")" "$GH_TOKEN" "F8 token not in argv"
+assert_not_contains "$OUT" "$GH_TOKEN" "F8 token not printed"
+teardown_sandbox
+
+# F9 a match whose run has no reports artifact: the record id only
+push_case
+route 200 "$LIST" artifacts.json '.artifacts |= .[:1] | .artifacts[].name = $rec'
+route 200 "$RUNS/49751464340" run-lint-pr.json
+route 200 "$RUNS/49751464340/artifacts?name=reports" run-lint-reports.json
+export CALLER_WORKFLOW_REF=KayGHD/PenStock/.github/workflows/lint.yml@refs/heads/master
+run_find
+assert_eq 0 "$RC" "F9 exit"
+assert_eq true "$(out_value match)" "F9 match"
+assert_eq 1306 "$(out_value run-number)" "F9 run-number"
+assert_eq 1 "$(out_value run-attempt)" "F9 run-attempt"
+assert_eq 16979550746 "$(out_value record-id)" "F9 record-id"
+assert_eq "" "$(out_value reports-id)" "F9 reports-id"
+assert_eq 16979550746 "$(out_value artifact-ids)" "F9 artifact-ids"
+teardown_sandbox
+
+# F10 more than five candidates: only the five newest runs are checked
+push_case
+route 200 "$LIST" artifacts.json '.artifacts[].name = $rec'
+for id in 49751464340 49751797648 49747915600 49745064432 49743665030 49738562896; do
+  route 200 "$RUNS/$id" run-push.json
+done
+run_find
+assert_eq 0 "$RC" "F10 exit"
+assert_eq R-reject "$(out_value reason)" "F10 reason"
+assert_eq "actions/runs/49751797648
+actions/runs/49751464340
+actions/runs/49747915600
+actions/runs/49745064432
+actions/runs/49743665030" "$(runs_calls)" "F10 five newest"
+assert_eq "5 .github/workflows/test.yml" "$(out_value reason-detail)" "F10 detail"
+teardown_sandbox
+
+# F11 an expired record is never a candidate
+push_case
+route 200 "$LIST" artifacts.json \
+  '.artifacts |= .[:1] | .artifacts[].name = $rec | .artifacts[0].expired = true'
+run_find
+assert_eq 0 "$RC" "F11 exit"
+assert_eq R-none "$(out_value reason)" "F11 reason"
+assert_eq "" "$(runs_calls)" "F11 no runs/ call"
 teardown_sandbox
 
 finish
