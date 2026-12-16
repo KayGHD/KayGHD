@@ -1,6 +1,6 @@
 ---
 Date: 2026-12-16
-Last revised: 2026-12-16
+Last revised: 2026-12-16 (spec review r1)
 Status: Draft for review
 Branch: feat/21-testmon-selection
 Roadmap: KayGHD/KayGHD#21 (companion: #20, skip the post-merge run)
@@ -47,7 +47,8 @@ Its blind spots make a backstop necessary. It fingerprints only Python files tha
 (`stores.py:335-366`, `process_code.py:287-315` in the 2.4.2 sdist, per brief §1), and only
 blocks executed while a test runs (`process_code.py:75`: the module-level block "is in every
 fingerprint" of a file the test executed). So data files, pytest configuration and
-collection-time hooks are invisible to it. The design answers those gaps three ways: a
+collection-time hooks are invisible to it (the built-in force-full list in §4.3 covers the
+configuration files and `uv.lock`). The design answers those gaps three ways: a
 recorded database older than 8 days is not used (§4.4), data paths force a full run (§4.3), and
 a selected run never counts as a full green run for #20 or for the coverage floor (§4.6, §4.9).
 
@@ -100,7 +101,7 @@ at `5bf399f` (`main`, also `v2`).
   BASELINE to its own pre-change commit, or retires this check." `git diff d6f7814 5bf399f --
   python-test.yml` is the one-line `Native build env` change the check already allows.
 - `tests/check-shared-steps.sh` compares the two shared-script steps across workflows
-  "key for key except `if`" (`:263-266` header, `shared_steps(..., drop=("if",))`). So widening
+  "key for key except `if`" (`:1-5` header, `:43` `drop=("if",)`). So widening
   their `if` does not break it.
 - Lint: `uvx --from actionlint-py==1.7.12.25 actionlint`; `.github/actionlint.yaml` ignores only
   the `workflow_sha`/`workflow_repository` messages.
@@ -129,6 +130,11 @@ at `5bf399f` (`main`, also `v2`).
 - When testmon deselected anything and pytest would exit 5 (no tests collected), it sets the
   exit status to OK (`pytest_testmon.py:689-695`). A PR that changes no traced code is green.
 - xdist: the controller sends the selection to the workers (`pytest_testmon.py:488-522`).
+- The distribution `pytest-testmon` installs the import package `testmon`, not `pytest_testmon`:
+  `top_level.txt` is `testmon`, and the pytest plugin entry point is
+  `pytest-testmon = testmon.pytest_testmon` (`entry_points.txt`, both in the sdist's
+  `.egg-info`). So the import check (§4.3 plan 2) imports `testmon`, and the remedy names the
+  distribution.
 
 ### 3.4 pytest
 
@@ -324,6 +330,7 @@ starts as a subprocess (§3.4), which would then select tests or write a databas
 One file, two subcommands, in the house pattern of `.github/scripts/*.sh` (`set -euo
 pipefail`, `::error::` on refusal, run from the shared-scripts checkout). Constants at the top,
 each defined only here: `MAX_AGE_DAYS=8`; `FORMAT=v1`; `FORCE_FULL_BUILTIN` (`pyproject.toml`,
+`*/pyproject.toml`, `pytest.ini`, `tox.ini`, `setup.cfg`, `.coveragerc`, `uv.lock`,
 `conftest.py`, `*/conftest.py`); `SELECTION_FULL=full`, `SELECTION_PARTIAL=partial`.
 
 **`plan`** reads `TESTMON`, `DATA_PATHS`, `INPUTS_JSON` and the runner's `GITHUB_EVENT_NAME`,
@@ -334,7 +341,7 @@ each defined only here: `MAX_AGE_DAYS=8`; `FORMAT=v1`; `FORCE_FULL_BUILTIN` (`py
 1. `TESTMON != true` while `DATA_PATHS` is non-empty → `::error::testmon-data-paths is set but
    testmon is not true`, exit 1. This follows the `gpu-lock-vram-mb` without `gpu-lock`
    precedent (`python-test.yml:135-138`).
-2. `bash "$(dirname "$0")/import-check.sh" .venv/bin/python pytest_testmon` fails →
+2. `bash "$(dirname "$0")/import-check.sh" .venv/bin/python testmon` fails →
    `::error::pytest-testmon is not installed in the job venv: add pytest-testmon to
    [project.optional-dependencies] dev and re-lock`, exit 1 (R-brief-q6; same remedy wording
    as the pytest-cov check, `python-test.yml:334-336`). The existing primitive is reused, not
@@ -368,9 +375,16 @@ each defined only here: `MAX_AGE_DAYS=8`; `FORMAT=v1`; `FORCE_FULL_BUILTIN` (`py
      and `*.pdf`, and does not match `src/*`.
    - A match → `mode=full`, `reason=<path> matches testmon data path <glob>`. The fetch or the
      diff fails → `mode=full`, `reason=changed files unavailable (<git's message>)`. Fails safe.
-   - The built-ins exist because testmon cannot see pytest configuration or collection-time
-     conftest hooks (§2: only blocks executed during a test are fingerprinted). That last point
-     is my reading of `process_code.py:75` and the hook model, not a test.
+   - The built-ins cover the two kinds of change that a selected run would misreport.
+     First, pytest and coverage configuration (`pyproject.toml` at any depth, `pytest.ini`,
+     `tox.ini`, `setup.cfg`, `.coveragerc`) and collection-time conftest hooks. testmon cannot
+     see these (§2: only blocks executed during a test are fingerprinted). The conftest point is
+     my reading of `process_code.py:75` and the hook model, not a test. Second, `uv.lock`: a
+     dependency change makes testmon drop the environment's rows and re-run every test
+     (`db.py:679-723`). Without the built-in, that whole-suite run would still be labelled
+     `selected=true`/`partial`, with the floor off and the ratchet skipped. With it, the run is
+     full and floor-enforced. Everything else a suite reads is the caller's
+     `testmon-data-paths` (README, §4.8).
 
 **`decide`** reads `MODE`, `REASON`, `PREFIX`, `MATCHED`, `COVERAGE`, `GITHUB_OUTPUT` and
 `GITHUB_STEP_SUMMARY`. It writes `selected`, `selection` and `pytest-args` in one append as its
@@ -437,16 +451,40 @@ The backstop is enforced by construction, not by API look-ups:
   `SELECTION_*` constants in `testmon.sh` (§4.3). Anyone reading it does so as
   `${{ steps.testmon-decide.outputs.selection || 'full' }}`, so a run without testmon reads as
   `full` (tracker: "a record without the field reads as full").
-- The tracker's ruling: #20 owns the tested-tree record and its `selection: full|partial`
+- The tracker's ruling (B3): #20 owns the tested-tree record and its `selection: full|partial`
   field, #20 skips a push only on a `full` record, and #21 writes `partial` on selected runs.
-  #20's spec tip names the field `suite` (constant `"full"`, in the key preimage, #20 spec §4.2,
-  §4.9). This spec writes to the tracker's contract (ledger R-20-field).
-- Re-merge after #20 lands (§4.9) wires the value into #20's record: its preimage field takes
-  `${{ steps.testmon-decide.outputs.selection || 'full' }}` in place of the constant. The field
-  name and the partial value follow whatever #20 shipped. If #20 shipped `suite`/`full` with
-  `"selected"` suggested for partial, the reconcile changes the `SELECTION_PARTIAL` constant
-  and the key name in #20's preimage, and nothing else in #21. A partial run's key then differs
-  from every push key, so #20 never skips a push on it.
+  #20 already uses that name and those values. At `a085ca2`, `preimage()` in
+  `.github/scripts/skip-if-tested.sh` builds `{v: 1, selection: "full", tree: …}` with
+  `selection` a constant (`:78-102`), and `judge` refuses a record unless
+  `(.preimage.selection // "full") == "full"` (`:338-339`). That is #20 spec §4.2, §4.4, §4.9 at
+  the same commit. No field-name reconcile is needed.
+- What the re-merge must change, and why a plain expression in the preimage is not enough.
+  #20 computes the preimage and the record name in `find` (`Find a PR run that tested this
+  state`), which runs before `Install uv`, so before `Testmon decide`. Its `Upload the tested
+  record` step takes `name: ${{ steps.tested-find.outputs.record-name }}` (#20 spec §4.5). A
+  selection value is therefore not known when `find` keys the run. Left as is, a selected PR
+  run would upload a `full` record under the full key, and a push of the same tree could skip
+  on a partial run. The reconcile, specified here against `a085ca2`:
+  1. `preimage()` takes `selection` from env `SELECTION`: `partial` when `SELECTION=partial`,
+     `full` otherwise (unset, empty or any other value). `find` gets no `SELECTION`, so it keys
+     on `full`. That is correct: only a push looks records up, and a push is never selected.
+  2. `record` already recomputes the preimage (`write_record` calls `preimage()`,
+     `skip-if-tested.sh:366-376`). With the record step's env gaining
+     `SELECTION: ${{ steps.testmon-decide.outputs.selection || 'full' }}` (python-test `test`;
+     `SELECTION: ''` in python-lint and rust-pyo3, the same parity exception as `REPORTS_ID`,
+     because actionlint rejects a step id the job lacks), the record file carries
+     `preimage.selection: "partial"` on a selected run. `record` also appends
+     `record-name=<record_name_of preimage>` to `$GITHUB_OUTPUT`, and the record step gains
+     `id: tested-record`.
+  3. `Upload the tested record` takes `name:` and its `record-name != ''` test from
+     `steps.tested-record.outputs.record-name` in place of `steps.tested-find.outputs.record-name`.
+     A partial record is then uploaded under the partial preimage's name, which no push key
+     equals.
+  4. #20's `decide`/`judge` is unchanged: a record without `selection` reads as full, and a
+     `partial` record is a full run (`R-mismatch`, #20 cases D11/D12).
+  Test additions, in #20's `tests/test_skip_if_tested.sh`: `record` with `SELECTION=partial`
+  writes `preimage.selection == "partial"` and outputs a `record-name` that differs from the
+  one with `SELECTION` unset. `record` with `SELECTION=bogus` writes `full`.
 - Recording does not depend on push runs, so #20 skipping pushes costs testmon nothing.
 
 ### 4.7 The additive check: rebaseline, not retire
@@ -505,9 +543,21 @@ after `Skip if tested` with a skip conjunct, and widens `Check out the shared sc
 - The one surviving additive check is #20's. #21's allowances (§4.7 items 1–4) are added to
   it. `check-python-test-additive.sh` is not resurrected.
 - #21's four new steps take #20's skip guard the same way every other post-skip step does
-  (the guarded form of their §4.2 `if`), and the shared-scripts `if` is the union of both
-  widenings.
-- `selection` is wired into #20's record (§4.6).
+  (the guarded form of their §4.2 `if`: `${{ steps.tested.outputs.skip != 'true' && (X) }}`).
+  The three plan/restore/decide steps sit immediately before `pytest`, as in §4.2. `Save testmon
+  data` goes immediately after `Upload coverage and pyright reports` and before #20's
+  `Re-publish the PR run's reports`. That puts it inside #20's guard range (the steps after
+  `Skip if tested` and before `Record the tested state`), so it is guarded like its neighbours.
+  The guard is always true for Save in practice: Save runs only in `record` mode
+  (`schedule`/`workflow_dispatch`), and #20 skips only default-branch pushes. A skipped job
+  never saves. The guard is there for uniformity, so #20's additive check treats it like every
+  other post-skip step.
+- `Check out the shared scripts`' `if` is the union of both widenings. `Locate this workflow's
+  commit` keeps failing loud for testmon: its `if` becomes the native inputs `|| inputs.testmon
+  || inputs.testmon-data-paths != ''`, because `testmon.sh` lives in the shared scripts.
+  Without them a testmon run cannot plan, and failing beats a silent full run that the caller
+  believes is selecting (§7 row 8).
+- `selection` is wired into #20's record (§4.6 reconcile steps 1–4).
 - `check-shared-steps.sh` follows #20's extension.
 
 This is a reconcile at re-merge, not work for this branch before #20 lands.
@@ -518,8 +568,10 @@ This is a reconcile at re-merge, not work for this branch before #20 lands.
 
 Fakes: a new `tests/fakebin/date` that answers `-u +%Y%m%d` with `$FAKE_TODAY` and execs the
 real `date` for anything else, following the `uname` fake pattern (`tests/fakebin/uname:2-7`).
-The interpreter stand-in is a stub `.venv/bin/python` in the sandbox that runs the real
-`python3` unless `FAKE_NO_TESTMON=1`, in which case it exits 1 (import fails). Git: a real repo
+The interpreter stand-in is a stub `.venv/bin/python` in the sandbox. By default it exits 0
+and prints `testmon: <sandbox path>/testmon/__init__.py`, so the import check passes on a host
+without testmon in its system `python3`. With `FAKE_NO_TESTMON=1` it prints a
+`ModuleNotFoundError` line and exits 1 (import fails). The stub never runs a real interpreter. Git: a real repo
 per case in `$SANDBOX/ws` with a base commit and a two-parent merge commit as HEAD, so
 `HEAD^1` resolves without a fetch. Script under test: `$REPO_DIR/.github/scripts/testmon.sh`.
 Outputs are read from `$GITHUB_OUTPUT`.
@@ -533,6 +585,9 @@ Outputs are read from `$GITHUB_OUTPUT`.
 | P5 | `push` | `mode=full`; `reason=push runs the whole suite` |
 | P6 | `pull_request`; merge changes `tests/fixtures/a/b.pdf`; `DATA_PATHS=$'  tests/fixtures/*  \n'` | `mode=full`; `reason=tests/fixtures/a/b.pdf matches testmon data path tests/fixtures/*` |
 | P7 | `pull_request`; merge changes `pkg/conftest.py` only, `DATA_PATHS` empty | `mode=full`; reason names `*/conftest.py` |
+| P7b | `pull_request`; merge changes `uv.lock` only, `DATA_PATHS` empty | `mode=full`; reason names `uv.lock` |
+| P7c | `pull_request`; merge changes `sub/pyproject.toml` only | `mode=full`; reason names `*/pyproject.toml` |
+| P7d | `pull_request`; merge changes `.coveragerc` only | `mode=full`; reason names `.coveragerc` |
 | P8 | `pull_request`; merge changes `src/m.py` only | `mode=select`; `key` begins with `prefix` |
 | P9 | `pull_request`; single-commit repo, no `origin` remote | `mode=full`; `reason` begins `changed files unavailable` |
 | P10 | `INPUTS_JSON='{"a":1,"b":"x"}'` vs `'{"b":"x","a":1}'`, then `'{"a":2,"b":"x"}'` | same `prefix` for the first two; different for the third |
@@ -619,8 +674,9 @@ Stages, each with its assertion:
   - the same test count as V1, with no `deselected` from testmon;
   - `coverage-gates` running and green.
 - **V4 caller without testmon.** Any existing caller run on `@v2` is unaffected by
-  construction (§4.7). In addition, one marginalia PR run on the scratch branch with `testmon`
-  removed shows no testmon step executed (all four `skipped` in `gh run view --json jobs`) and
+  construction (§4.7). In addition, one marginalia PR run on the scratch branch with both `testmon`
+  and `testmon-data-paths` removed (with only `testmon` removed, `Testmon plan` exits 1 by
+  design, case P1) shows no testmon step executed (all four `skipped` in `gh run view --json jobs`) and
   `testmon-selected` `false`.
 
 Close the draft PRs, delete the three branches and delete the scratch cache entry
@@ -648,16 +704,32 @@ Close the draft PRs, delete the three branches and delete the scratch cache entr
 | 2 | Do pytest-cov and testmon collection together change the coverage total on a recording run? | `[unspiked — risk]`. V1 compares the total with the latest `main` run. |
 | 3 | Does testmon's exit-5→0 conversion (§3.3) hold under xdist `-n 8` when zero tests are selected? | `[unspiked — risk]`. It is not on V2's path (V2 selects some tests). If a selected run with zero tests fails with exit 5, the fix is in `decide`/the workflow, as a follow-up finding. |
 | 4 | `.testmondata` size on the pilot | Measured in V1 (`size_in_bytes`). The research's 635 MB rust-cache warning (brief §4) is about size, not mechanism. |
-| 5 | Field name `selection` vs #20's `suite` | Resolved: tracker contract; reconcile at re-merge (§4.6, §4.9). |
+| 5 | Field name `selection` vs #20's `suite` | Settled by #20: it ships `selection: full|partial` (`skip-if-tested.sh:97`, `:338` at `a085ca2`). The remaining reconcile is the record-time selection value (§4.6). |
 | 6 | Changed-file source | Resolved: `git diff HEAD^1 HEAD` after a depth-2 fetch (§4.3 step 6). |
 | 7 | Additive check | Resolved: rebaseline with an exact allow-list (§4.7). |
+| 8 | Does the marginalia runner on remote-gpu provide `job.workflow_sha`/`job.workflow_repository`? `testmon` turns on `Locate this workflow's commit`, which fails the job when either is empty (`python-test.yml:162-172`). No python-test caller sets native inputs today, so this is unexercised there (#20 spec §4.5 says the same). | `[unspiked — risk]`. V1 shows it: the `Locate` step logs `shared scripts: KayGHD/KayGHD@<40 hex>`. If it fails with `job.workflow_repository='' job.workflow_sha=''`, stop. The remedy is a runner update on remote-gpu that provides the `job` context fields, an operator task. Testmon is not usable on that runner until then, and the spec does not add a fallback. |
 
 ## 8. Build sequence
 
 | Phase | Work | Size |
 |---|---|---|
-| 1 | `tests/fakebin/date`; `tests/test_testmon.sh` cases P1–P11, D1–D9, S1–S2 (red) | 0.5 d |
+| 1 | `tests/fakebin/date`; `tests/test_testmon.sh` cases P1–P11 (P7b–P7d included), D1–D9, S1–S2 (red) | 0.5 d |
 | 2 | `.github/scripts/testmon.sh` (`plan`, `decide`) to green | 0.5 d |
 | 3 | `python-test.yml` edits (§4.1, §4.2); S1–S2 green; actionlint | 0.25 d |
 | 4 | Rebaseline `check-python-test-additive.sh` (§4.7); `bash tests/run.sh`; README (§4.8) | 0.5 d |
 | 5 | marginalia scratch-branch verification V1–V4 (§5.3) | 0.75 d |
+
+## Review triage
+
+Round 1 (`spec-review-r1/triage.jsonl`, reviewed at `df3d7eb`; s1..s10 = kept rows in order; rulings in `spec-review-r1/design-rulings.md`):
+
+- s1: applied — §4.3 plan 2 imports `testmon`; §3.3 new bullet cites `top_level.txt`/`entry_points.txt`; remedy still names `pytest-testmon`.
+- s2: applied — §4.6 reconcile steps 1–4 against `a085ca2`: `record` recomputes the preimage with `SELECTION` from `testmon-decide`, outputs `record-name`, and the upload takes its name from `steps.tested-record`; #20's decide unchanged.
+- s3: applied — §3.2 re-cited `check-shared-steps.sh` `:1-5` header, `:43` drop.
+- s4: applied — §5.1 stub `.venv/bin/python` passes the `testmon` import by default and fails only with `FAKE_NO_TESTMON=1`.
+- s5: applied — §4.6 bullet 2 states #20 already ships `selection` (`skip-if-tested.sh:78-102,338-339` at `a085ca2`); §7 row 5 marked settled by #20.
+- s6: applied — §4.3 `FORCE_FULL_BUILTIN` gains `*/pyproject.toml`, `pytest.ini`, `tox.ini`, `setup.cfg`, `.coveragerc`; rationale bullet; §5.1 P7c, P7d.
+- s7: applied — §7 row 8 (remote-gpu `job.workflow_*`, shown by V1, operator remedy); §4.9 keeps `Locate` fail-loud for testmon.
+- s8: applied — §5.3 V4 removes both `testmon` and `testmon-data-paths`.
+- s9: applied — §4.9 places `Save testmon data` after `Upload coverage and pyright reports`, before `Re-publish the PR run's reports`, inside #20's guard, and notes that a skipped push never saves.
+- s10: applied — §4.3 `uv.lock` in the built-ins with the package-reset rationale; §5.1 P7b.
