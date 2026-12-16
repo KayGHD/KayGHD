@@ -181,7 +181,7 @@ Name: `skip-if-tested` (the issue's suggestion). Placed last in each `inputs:` b
 The **preimage** is the compact, key-sorted JSON (`jq -S -c`):
 
 ```json
-{"v":1,"suite":"full","tree":"<git rev-parse HEAD^{tree}>",
+{"v":1,"selection":"full","tree":"<git rev-parse HEAD^{tree}>",
  "workflow_repository":"<job.workflow_repository>","workflow_sha":"<job.workflow_sha>",
  "job":"<TESTED_JOB literal>","inputs":<toJSON(inputs), keys sorted>,"matrix":<toJSON(matrix)>}
 ```
@@ -200,7 +200,8 @@ The **key** is `sha256` of the preimage bytes (no trailing newline); the **recor
 - `inputs` distinguishes parsim's two calls and any caller-side input difference; `matrix`
   distinguishes python-lint's legs. Whatever `toJSON(matrix)` is in a non-matrix job, it is the
   same on the PR and push runs (same workflow revision is in the key).
-- `suite: "full"` is the #21 contract (R8, §4.9).
+- `selection: "full"` is the #21 contract (R11, §4.9): every run this change produces writes
+  `full`; it stays in the key, so a `partial` record never shares a `full` record's name.
 - `v: 1` lets a future format change miss old records instead of misreading them.
 
 Spike (this session, jq 1.8.2): the same inputs with keys in two orders give the same hash
@@ -287,7 +288,9 @@ computes everything first and writes all its outputs (`skip`, `reports-dir`) in 
    No record file in either place → `R-dl` with detail `record file absent`. Its `preimage` must
    equal the local preimage (byte equality of the `jq -S -c` form) → else `R-mismatch`; its
    `run_attempt` must equal `RUN_ATTEMPT` (the cited run's latest attempt) → else `R-mismatch`
-   with detail `a later attempt of the PR run`.
+   with detail `a later attempt of the PR run`; and `(.preimage.selection // "full") == "full"`
+   (a missing field reads as `full`) → else `R-mismatch` with detail `the PR run tested a
+   partial selection` (defence in depth: the key already separates them).
 6. Record field `reports_artifact_id`: empty → no re-publish. Non-empty → must equal `REPORTS_ID`
    and `$RUNNER_TEMP/kayghd-tested/in/reports/` must hold at least one file (when only one
    artifact was found, the root holds the record, so this fails) → else `R-reports`.
@@ -310,6 +313,20 @@ the `reports` upload step's `artifact-id`, empty in the two workflows without on
   `retention-days: 14` (the `reports` retention, `python-test.yml:467`; uploaded minutes after
   the reports, a record expires within minutes of them, and that gap is an `R-reports` full run), `overwrite: true` (a re-run attempt, or two identical calls in one
   run, replaces it), `if-no-files-found: error`.
+- **Record contract** (referenced by #21). Artifact name: `kayghd-tested-<sha256 hex of the
+  preimage>` (64 lowercase hex). One file, `kayghd-tested.json`:
+
+  ```json
+  {"preimage": {"v": 1, "selection": "full" | "partial", "tree": "<40 hex>",
+                "workflow_repository": "<owner/repo>", "workflow_sha": "<40 hex>",
+                "job": "<file>:<job id>", "inputs": {…}, "matrix": <any>},
+   "commit": "<test merge commit>", "run_id": <int>, "run_attempt": <int>,
+   "reports_artifact_id": "<id or empty>"}
+  ```
+
+  `preimage` is the object whose `jq -S -c` bytes are hashed for the name. A record without
+  `selection` reads as `full`. A push skips only on a green `pull_request` run's `full` record
+  for the exact tree (and the rest of the key).
 - Lookup is the documented repo-wide `?name=` filter (§4.3 `find` 4), then a run check (`find`
   6). The job summary of the PR run is not read: no read API was found (research premise 4).
 - Records exist only from `pull_request` jobs whose every non-`continue-on-error` step succeeded
@@ -501,13 +518,14 @@ Covered in §4.5 python-test: the skipped job re-uploads exactly the files of th
 uploads none, re-publishes none and cannot pick up `test`'s), under the same name, with the same
 retention. Same tree → same `coverage.json`, so the push-run floor ratchet is unchanged.
 
-### 4.9 Contract with #21 (R8, provisional, tracker to confirm)
+### 4.9 Contract with #21 (R11, tracker ruling)
 
-- #20 owns: the preimage field `suite`, constant `"full"` here; a skip only ever matches a record
-  with `suite: "full"` (it is in the key).
-- #21 owns: setting `suite` to a different value (e.g. `"selected"`) on any run whose pytest
-  selection was narrowed by testmon, so its records never match; and its `.testmondata` baseline
-  policy given that skipped push runs save nothing.
+- #20 owns the tested-tree record (§4.4 record contract): each `pull_request` run records the tree
+  it tested with a `selection` field, `full` or `partial`; a record without the field reads as
+  `full`; a push skips only on a green PR run's `full` record for that exact tree. Every run this
+  change produces writes `full`.
+- #21 writes `partial` on its testmon-selected runs, and records testmon data only on scheduled
+  runs.
 - Whichever PR merges second reconciles `python-test.yml` and the additive check (§5.2).
 
 ### 4.10 README
@@ -575,6 +593,8 @@ substituted).
 | D7b | `FIND_OUTCOME=failure`, event `pull_request`, no `SCOPE` | `skip=false`; summary empty |
 | D8 | download success, two ids, only `in/coverage.json` present (record id not found) | `skip=false`; R-dl `record file absent` |
 | D9 | valid record with `run_attempt` 1, `RUN_ATTEMPT=2` | `skip=false`; R-mismatch `a later attempt` |
+| D11 | record whose `preimage.selection` is `partial` and equals the local preimage in every other field, local preimage also `partial` (so the byte check passes) | `skip=false`; R-mismatch `partial selection` |
+| D12 | valid record whose `preimage` has no `selection` field, local preimage likewise | `skip=true` (missing reads as `full`) |
 | D10 | static, over the script text | the `decide` function holds exactly one write to `$GITHUB_OUTPUT` (one grouped append, §4.3 `decide`) |
 | K5 | `WF_SHA=` empty | `record-name=` empty; R-key naming `job.workflow_sha` |
 | R1 | `record`, event `pull_request`, `REPORTS_ID=123` | file parses with `jq`; `.preimage` equals `find`'s preimage; `.commit == $GITHUB_SHA`; `.reports_artifact_id == "123"` |
@@ -725,3 +745,7 @@ Plan review r1 (`plan-review-r1/triage.jsonl`, reviewed at `7023421`):
 
 - p1 (plan review): applied — §4.6
 - p3 (plan review): applied — §4.5 `REPORTS_ID` paragraph and five-steps sentence, §5.2 parity bullet, §7 row 5
+
+Tracker ruling:
+
+- R11: applied — §4.2 preimage field `suite` → `selection` (`full`, in the key); §4.3 `decide` 5 requires `(.preimage.selection // "full") == "full"` (cases D11, D12 in §5.1); §4.4 record contract (name and JSON shape); §4.9 replaced with the ruling; plan Global Constraints preimage line renamed.

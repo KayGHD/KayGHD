@@ -35,7 +35,7 @@ Skeleton:
 ## Global Constraints
 
 - Input `skip-if-tested`: exactly the §4.1 block (description, `required: false`, `type: boolean`, `default: true`), last in each `inputs:` block, identical in all three workflows.
-- Preimage: `jq -S -c` of `{"v":1,"suite":"full","tree","workflow_repository","workflow_sha","job","inputs","matrix"}` (§4.2); key = `sha256` of the preimage bytes with no trailing newline; record name `kayghd-tested-<64 hex>`.
+- Preimage: `jq -S -c` of `{"v":1,"selection":"full","tree","workflow_repository","workflow_sha","job","inputs","matrix"}` (§4.2); key = `sha256` of the preimage bytes with no trailing newline; record name `kayghd-tested-<64 hex>`.
 - `TESTED_JOB` literals: `python-test.yml:test`, `python-lint.yml:lint`, `rust-pyo3.yml:rust`, `rust-pyo3.yml:python`.
 - Token: only in a curl `Authorization` header, passed on stdin (`-H @-`); never an argv word, never `set -x`, never printed (§4.3).
 - `find` and `decide` exit 0 on every handled outcome; their steps carry `continue-on-error: true`.
