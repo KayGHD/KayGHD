@@ -113,7 +113,7 @@ k1=$(out_value record-name)
 assert_not_contains "$(<"$CALLS_LOG")" "curl" "K1 no curl"
 assert_eq "" "$(<"$GITHUB_STEP_SUMMARY")" "K1 summary"
 assert_eq "off-default" "$(out_value scope)" "K1 scope"
-assert_contains "$(<"$RUNNER_TEMP/kayghd-tested/preimage.json")" '"suite":"full"' "K1 preimage"
+assert_contains "$(<"$RUNNER_TEMP/kayghd-tested/preimage.json")" '"selection":"full"' "K1 preimage"
 teardown_sandbox
 
 # K2 a push to a non-default branch
@@ -364,6 +364,7 @@ actions/runs/49751464340/artifacts?name=reports" "$(runs_calls)" "F8 call order"
 assert_contains "$(<"$FAKE_CURL_HEADERS")" "Authorization: Bearer $GH_TOKEN" "F8 token in header"
 assert_not_contains "$(<"$CALLS_LOG")" "$GH_TOKEN" "F8 token not in argv"
 assert_not_contains "$OUT" "$GH_TOKEN" "F8 token not printed"
+assert_eq 3 "$(grep -c -- '--connect-timeout 10 --max-time 30 ' "$CALLS_LOG")" "F8 curl timeouts"
 teardown_sandbox
 
 # F9 a match whose run has no reports artifact: the record id only
@@ -396,7 +397,7 @@ actions/runs/49751464340
 actions/runs/49747915600
 actions/runs/49745064432
 actions/runs/49743665030" "$(runs_calls)" "F10 five newest"
-assert_eq "5 .github/workflows/test.yml" "$(out_value reason-detail)" "F10 detail"
+assert_eq "6 .github/workflows/test.yml" "$(out_value reason-detail)" "F10 detail counts all records"
 teardown_sandbox
 
 # F11 an expired record is never a candidate
@@ -407,6 +408,31 @@ run_find
 assert_eq 0 "$RC" "F11 exit"
 assert_eq R-none "$(out_value reason)" "F11 reason"
 assert_eq "" "$(runs_calls)" "F11 no runs/ call"
+teardown_sandbox
+
+# F12 a candidate whose run is gone (404) is passed over for an older valid one
+push_case
+route 200 "$LIST" artifacts.json '.artifacts |= [.[2], .[0]] | .artifacts[].name = $rec'
+route 404 "$RUNS/49751464340" run-push.json
+route 200 "$RUNS/49747915600" run-pr.json
+route 200 "$RUNS/49747915600/artifacts?name=reports" run-pr-reports.json
+run_find
+assert_eq 0 "$RC" "F12 exit"
+assert_eq true "$(out_value match)" "F12 match"
+assert_eq 49747915600 "$(out_value run-id)" "F12 run-id"
+assert_eq "actions/runs/49751464340
+actions/runs/49747915600
+actions/runs/49747915600/artifacts?name=reports" "$(runs_calls)" "F12 call order"
+teardown_sandbox
+
+# F13 a record without a run id is never a candidate
+push_case
+route 200 "$LIST" artifacts.json \
+  '.artifacts |= .[:1] | .artifacts[].name = $rec | .artifacts[0].workflow_run.id = null'
+run_find
+assert_eq 0 "$RC" "F13 exit"
+assert_eq R-none "$(out_value reason)" "F13 reason"
+assert_eq "" "$(runs_calls)" "F13 no runs/ call"
 teardown_sandbox
 
 finish

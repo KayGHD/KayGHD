@@ -10,14 +10,15 @@
 # $RUNNER_TEMP/kayghd-tested/preimage.json, and appends step outputs (name=value) to
 # $GITHUB_OUTPUT. A run that is not a push to the default branch, or whose input is off, never
 # calls the API. Otherwise it lists the unexpired same-repository records of that name, checks
-# the runs of the five newest, and accepts the first that is a pull_request run of the caller's
-# workflow file in this repository: match=true with run-id, run-url, run-number, run-attempt
-# (the run's latest attempt), record-id, reports-id (the run's newest unexpired `reports`
-# artifact, may be empty) and artifact-ids (record-id, then reports-id when there is one).
+# the runs of the five newest (a run gone with 404 is passed over), and accepts the first that
+# is a pull_request run of the caller's workflow file in this repository: match=true with
+# run-id, run-url, run-number, run-attempt (the run's latest attempt), record-id, reports-id
+# (the run's newest unexpired `reports` artifact, may be empty) and artifact-ids (record-id,
+# then reports-id when there is one).
 # Every handled outcome exits 0; a non-match sets match=false, reason and reason-detail:
 #   R-perm    the HTTP code (403 or 404) of the artifacts list
 #   R-api     "HTTP <code>", "curl exit <n>" or "HTTP <code>, unparsable JSON"
-#   R-reject  "<runs checked> <caller workflow path>"
+#   R-reject  "<records listed> <caller workflow path>"
 #
 # Environment: SKIP_IF_TESTED, TESTED_JOB, TESTED_INPUTS, TESTED_MATRIX, WF_REPO, WF_SHA,
 # GH_TOKEN, DEFAULT_BRANCH, CALLER_WORKFLOW_REF, plus the runner's GITHUB_EVENT_NAME, GITHUB_REF,
@@ -73,7 +74,7 @@ preimage() {
   PREIMAGE=$(jq -S -c -n \
     --arg tree "$tree" --arg repo "$WF_REPO" --arg sha "$WF_SHA" --arg job "${TESTED_JOB:-}" \
     --argjson inputs "${TESTED_INPUTS:-}" --argjson matrix "${TESTED_MATRIX:-}" \
-    '{v: 1, suite: "full", tree: $tree, workflow_repository: $repo, workflow_sha: $sha,
+    '{v: 1, selection: "full", tree: $tree, workflow_repository: $repo, workflow_sha: $sha,
       job: $job, inputs: $inputs, matrix: $matrix}' 2>/dev/null) || {
     PREIMAGE_ERROR="TESTED_INPUTS or TESTED_MATRIX is not JSON"
     return 1
@@ -97,7 +98,7 @@ api_get() {
   API_DETAIL=""
   code=$(
     printf 'Authorization: Bearer %s\nAccept: application/vnd.github+json\n' "${GH_TOKEN:-}" |
-      curl -sS -o "$2" -w '%{http_code}' -H @- \
+      curl -sS --connect-timeout 10 --max-time 30 -o "$2" -w '%{http_code}' -H @- \
         "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/$1"
     exit "${PIPESTATUS[1]}"
   )
@@ -121,8 +122,7 @@ api_get() {
 # lookup NAME DIR: the record lookup after the scope gates, API responses under DIR/api; writes
 # the match or non-match outputs.
 lookup() {
-  local name=$1 dir=$2/api caller_path candidates record_id run_id checked=0 reports_id ids
-  local run_url run_number run_attempt
+  local name=$1 dir=$2/api caller_path found candidates record_id run_id reports_id ids
   mkdir -p "$dir"
   if ! api_get "artifacts?name=$name&per_page=100" "$dir/list.json"; then
     if [[ "$API_CODE" == 403 || "$API_CODE" == 404 ]]; then
@@ -132,13 +132,13 @@ lookup() {
     fi
     return 0
   fi
-  candidates=$(jq -r '
-    [.artifacts[]?
+  jq '[.artifacts[]?
       | select(.expired == false and .workflow_run != null
-          and .workflow_run.repository_id != null
+          and .workflow_run.id != null and .workflow_run.repository_id != null
           and .workflow_run.head_repository_id == .workflow_run.repository_id)]
-    | sort_by(.created_at) | reverse | .[:5][]
-    | "\(.id) \(.workflow_run.id)"' "$dir/list.json")
+    | sort_by(.created_at) | reverse' "$dir/list.json" >"$dir/candidates.json"
+  found=$(jq length "$dir/candidates.json")
+  candidates=$(jq -r '.[:5][] | "\(.id) \(.workflow_run.id)"' "$dir/candidates.json")
   if [[ -z "$candidates" ]]; then
     no_match R-none ""
     return 0
@@ -148,8 +148,11 @@ lookup() {
   caller_path=${caller_path#"$GITHUB_REPOSITORY/"}
   caller_path=${caller_path%%@*}
   while read -r record_id run_id; do
-    checked=$((checked + 1))
     if ! api_get "runs/$run_id" "$dir/run.json"; then
+      if [[ "$API_CODE" == 404 ]]; then
+        run_id=""
+        continue
+      fi
       no_match R-api "$API_DETAIL"
       return 0
     fi
@@ -159,7 +162,7 @@ lookup() {
     run_id=""
   done <<<"$candidates"
   if [[ -z "$run_id" ]]; then
-    no_match R-reject "$checked $caller_path"
+    no_match R-reject "$found $caller_path"
     return 0
   fi
 
@@ -169,15 +172,12 @@ lookup() {
   fi
   reports_id=$(jq -r '[.artifacts[]? | select(.expired == false)]
     | sort_by(.created_at) | last | .id // empty' "$dir/reports.json")
-  IFS=$'\t' read -r run_url run_number run_attempt < <(
-    jq -r '[.html_url, .run_number, .run_attempt] | @tsv' "$dir/run.json"
-  )
   ids=$record_id${reports_id:+,$reports_id}
   out match true
   out run-id "$run_id"
-  out run-url "$run_url"
-  out run-number "$run_number"
-  out run-attempt "$run_attempt"
+  out run-url "$(jq -r '.html_url // empty' "$dir/run.json")"
+  out run-number "$(jq -r '.run_number // empty' "$dir/run.json")"
+  out run-attempt "$(jq -r '.run_attempt // empty' "$dir/run.json")"
   out record-id "$record_id"
   out reports-id "$reports_id"
   out artifact-ids "$ids"
