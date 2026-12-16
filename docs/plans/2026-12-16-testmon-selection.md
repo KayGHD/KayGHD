@@ -10,7 +10,7 @@ Skeleton:
   - "Task 3: rebaseline tests/check-python-test-additive.sh to 5bf399f with the exact #21 allow-list (red until Task 4)"
   - "Task 4: python-test.yml inputs/outputs/steps + S1-S2 + extract_run promoted to tests/lib.sh + README section"
   - "Task 5 (orchestrator): marginalia scratch-branch verification V1-V4"
-  - "Task 6 (orchestrator): open the PR, review it"
+  - "Task 6 (orchestrator): orchestrate-issue steps 10-12 (simplify, code review, verify-change, no-CI merge)"
 ---
 
 # Opt-in pytest-testmon selection Implementation Plan
@@ -66,6 +66,7 @@ Model: opus (git fixture repos, fail-safe fetch path, glob semantics). Effort: 0
   - P8b: `DATA_PATHS=$'\n   \n'`, merge changes `src/m.py` → `mode=select`.
   - P9 also: `wc -l < $GITHUB_OUTPUT` is `4` and every line matches `^(mode|reason|prefix|key)=`.
   - P10b: the P10 first object pretty-printed (`$'{\n  "b": "x",\n  "a": 1\n}'`) → same `prefix` as compact `{"a":1,"b":"x"}`.
+  - P10 and P10b also: every compared `prefix` matches `^kayghd-testmon-v1-Linux-X64-[0-9a-f]{16}-$` (so two empty outputs never compare equal).
   - P12: merge adds `tests/fixtures/ä.json`, `DATA_PATHS=tests/fixtures/*` → `mode=full`, `reason=tests/fixtures/ä.json matches testmon data path tests/fixtures/*`.
   End the file with `finish`.
 
@@ -134,8 +135,8 @@ Model: opus (exact allow-list; a loose comparison silently weakens the guard on 
 
 - [ ] **Step 1: Rewrite the check (this is the test)** — the header lists the four §4.7 assertions; the `NATIVE_ENV` special case (`:90-91`, `:133-137`, `:149-150`) is deleted. Assertions:
   1. `list(new_in) == list(old_in) + ["testmon", "testmon-data-paths"]`, each new input equal to its embedded mapping, every baseline input unchanged.
-  2. New step labels = baseline labels with `Testmon plan`, `Restore testmon data`, `Testmon decide` inserted immediately before `pytest` and `Save testmon data` appended last; each new step equals its embedded mapping key for key; each new step's `if` contains `inputs.testmon &&` or is the plan step's `inputs.testmon || inputs.testmon-data-paths != ''` form.
-  3. Baseline steps equal their baseline copy except: `Locate this workflow's commit` and `Check out the shared scripts` differ only in `if`, equal to the §4.2 step-1 string; `pytest` `env` = baseline env plus exactly `TESTMON_ARGS: ${{ steps.testmon-decide.outputs.pytest-args }}`, `run` = baseline `run` with `cov_args=()\n` → `cov_args=()\nread -ra tm_args <<<"$TESTMON_ARGS"\n` and `"${cov_args[@]}" ${{ inputs.pytest-args }}` → `"${cov_args[@]}" "${tm_args[@]}" ${{ inputs.pytest-args }}`. Before replacing, assert the baseline holds exactly 1 and 2 occurrences, else fail `(3) baseline pytest run drifted`. Differences print with the existing unified diff.
+  2. New step labels = baseline labels with `Testmon plan`, `Restore testmon data`, `Testmon decide` inserted immediately before `pytest` and `Save testmon data` appended last; each new step equals its embedded mapping key for key; each new step's `if` has `inputs.testmon` as a conjunct (the expression inside `${{ }}` is exactly `inputs.testmon`, as for `Testmon decide`, or contains `inputs.testmon &&`) or is the plan step's `inputs.testmon || inputs.testmon-data-paths != ''` form.
+  3. Baseline steps equal their baseline copy except: `Locate this workflow's commit` and `Check out the shared scripts` differ only in `if`, equal to the §4.2 step-1 string; `pytest` `env` = baseline env plus exactly `TESTMON_ARGS: ${{ steps.testmon-decide.outputs.pytest-args }}`, `run` = baseline `run` with `cov_args=()\n` → `cov_args=()\nread -ra tm_args <<<"$TESTMON_ARGS"\n` and `"${cov_args[@]}" ${{ inputs.pytest-args }}` → `"${cov_args[@]}" "${tm_args[@]}" ${{ inputs.pytest-args }}`, and the comment line `# which pytest-cov enforces; the workflow never passes its own.` → two lines at the same indent, `# which pytest-cov enforces; the workflow passes none of its own,` and `# except --cov-fail-under=0 on a testmon-selected run.`. Before replacing, assert the baseline holds exactly 1, 2 and 1 occurrences, else fail `(3) baseline pytest run drifted`. Differences print with the existing unified diff.
   4. Workflow-level and job-level keys unchanged except `on.workflow_call.outputs` equal to the embedded mapping and job `test` `outputs` equal to the embedded mapping.
 
 - [ ] **Step 2: Run to verify it fails against the unchanged workflow**
@@ -170,7 +171,7 @@ Model: sonnet. Effort: 0.45 d. Depends on Tasks 1-3 (step names, output names, t
 Run: `bash tests/test_testmon.sh; bash tests/test_gpu_lock_inputs.sh`
 Expected: `test_testmon.sh` fails on S2 only (no `tm_args` yet); `test_gpu_lock_inputs.sh: ok`.
 
-- [ ] **Step 3: Edit the workflow** — copy the §4.1 YAML blocks and §4.2 steps verbatim (including the comment above `Testmon plan`); change the two `if`s to the §4.2 step-1 string; add `TESTMON_ARGS` to the pytest env, the `read -ra tm_args` line after `cov_args=()`, and `"${tm_args[@]}"` in both invocations.
+- [ ] **Step 3: Edit the workflow** — copy the §4.1 YAML blocks and §4.2 steps verbatim (including the comment above `Testmon plan`); change the two `if`s to the §4.2 step-1 string; add `TESTMON_ARGS` to the pytest env, the `read -ra tm_args` line after `cov_args=()`, `"${tm_args[@]}"` in both invocations, and the floor comment (`:338-339`) reworded exactly as Task 3 item 3 expects.
 
 - [ ] **Step 4: Write the README section** — append `## Python tests: python-test.yml` → `### pytest-testmon selection` with: the two input rows and the `testmon-selected` output row (table style of `README.md` `### Inputs`); per-event behaviour (§1); caller contract (four bullets of §4.8); the 8-day rule; force-full rules (data paths, the built-in list, bash glob `*` matches `/`); `-k`/node ids intersect with selection; self-hosted runners use GitHub's cache service.
 
@@ -188,6 +189,7 @@ git commit -m "feat(python-test): opt-in pytest-testmon selection (#21)"
 
 - [ ] **Step 7: Negative probe (not committed)** — `sed -i "s/if: \${{ inputs.testmon \&\& steps.testmon-plan.outputs.mode == 'select' }}/if: \${{ steps.testmon-plan.outputs.mode == 'select' }}/" .github/workflows/python-test.yml`, run `bash tests/check-python-test-additive.sh`, then `git checkout -- .github/workflows/python-test.yml`.
 Expected: exit 1 with a `(2)` line naming `Restore testmon data` and key `'if'`; `git status --short` clean afterwards.
+Then a second probe: `sed -i '/^ *read -ra tm_args <<<"\$TESTMON_ARGS"$/d' .github/workflows/python-test.yml`, run `bash tests/check-python-test-additive.sh`, then `git checkout -- .github/workflows/python-test.yml`. Expected: exit 1 with a `(3)` line naming `pytest` and key `'run'` and its unified diff; `git status --short` clean afterwards.
 
 ### Task 5: Caller verification on marginalia — orchestrator, not an implementer (implements §5.3)
 
@@ -200,17 +202,25 @@ Effort: 0.75 d. Depends on Tasks 1-4 and this branch pushed to `KayGHD/KayGHD`. 
 - [ ] **V4:** a PR run on the scratch branch with both `testmon` and `testmon-data-paths` removed: all four testmon steps `skipped` in `gh run view --json jobs`, `testmon-selected` `false`.
 - [ ] Cleanup: close the draft PRs, delete the three branches, `gh cache delete <key> -R KayGHD/marginalia`. Record V1 size and V1/V2 times in the PR description.
 
-### Task 6: Open the PR, then review it — orchestrator
+### Task 6: Review and merge — orchestrator
 
-No effort figure. Depends on Tasks 1-4 (Task 5 may run against the pushed branch in parallel).
+No effort figure. Depends on Tasks 1-4 (and Task 5's verification before merge).
 
-- [ ] Run `/superpowers:finishing-a-development-branch`, option 2 "Push and create a Pull Request"; arm `kayghd:pr-checks-watch` on the new PR.
-- [ ] Run `/pr-review-toolkit:review-pr` with the scope `git diff origin/main...HEAD`.
-- [ ] Post the review summary: `gh pr comment <n> --body-file <summary-file>`.
-- [ ] Run `/superpowers:receiving-code-review` on the findings: verify each, push back with evidence where wrong, fix confirmed ones, re-run the affected tests, push, re-arm `kayghd:pr-checks-watch`.
+- [ ] The orchestrator runs `kayghd:orchestrate-issue` steps 10-12: simplify, code review of `git diff origin/main...HEAD`, `kayghd:verify-change`, then the no-CI merge with `local_gates` (`bash tests/run.sh`, actionlint).
 
-Verification: the review summary is a PR comment; every Critical/Important finding is fixed (commit named) or rebutted with evidence in a PR comment; `kayghd:pr-checks-watch` reports every check passing. Merging is the user's call.
+Verification: the review summary is a PR comment; every Critical/Important finding is fixed (commit named) or rebutted with evidence in a PR comment. This repo has no CI (only `workflow_call` workflows, `required_checks: []`): the orchestrator merges under kayghd:orchestrate-issue's "No CI" path with `local_gates`; `kayghd:pr-checks-watch` does not apply.
 
 ## Note: re-merge after #20 (spec §4.9; not a task for this branch)
 
 When #20 lands, the orchestrator re-merges this branch over it: `check-python-test-additive.sh` is not resurrected; its §4.7 allowances move into #20's `tests/check-skip-additive.sh`, adapted per §4.9 (guarded `if` form, `Save testmon data` between `Upload coverage and pyright reports` and `Re-publish the PR run's reports`, the union `if` for `Check out the shared scripts`); `selection` is wired into #20's record per §4.6 reconcile steps 1-4 with the `tests/test_skip_if_tested.sh` additions listed there.
+
+## Review triage
+
+Round 1 (`plan-review-r1/triage.jsonl`, reviewed at `3676099`; p1..p6 = kept rows in order; rulings in `plan-review-r1/design-rulings.md`):
+
+- p1: applied — Task 3 item 2: the conjunct test accepts an `if` that is exactly `inputs.testmon` (Testmon decide), contains `inputs.testmon &&`, or is the plan-step form.
+- p2: applied — Task 1 Step 1: P10 and P10b assert every compared `prefix` matches `^kayghd-testmon-v1-Linux-X64-[0-9a-f]{16}-$` before the equality compare.
+- p3: applied — Task 4 Step 7: second uncommitted probe deletes the `read -ra tm_args` line and expects a `(3)` line naming `pytest` key `'run'`.
+- p4: applied — Task 3 item 3 and Task 4 Step 3: a third exact replacement rewords the floor comment (`python-test.yml:338-339`) to the contract; spec §4.7 item 3 amended and its triage line added.
+- p5: applied — spec §4.9: `pytest` has no §4.2 `if`; its `if` is #20's guard as #20 sets it; spec triage line added.
+- p6: applied — Task 6 is the orchestrator's `kayghd:orchestrate-issue` steps 10-12 with the no-CI merge; `pr-checks-watch` and "merging is the user's call" dropped.

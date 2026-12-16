@@ -507,7 +507,10 @@ exactly, so the check can allow precisely those and nothing else:
    - `pytest`: `env` equals the baseline env plus exactly `TESTMON_ARGS` (§4.2 step 3). `run`
      equals the baseline `run` with `cov_args=()\n` → `cov_args=()\nread -ra tm_args
      <<<"$TESTMON_ARGS"\n` (exactly one occurrence) and `"${cov_args[@]}" ${{ inputs.pytest-args }}`
-     → `"${cov_args[@]}" "${tm_args[@]}" ${{ inputs.pytest-args }}` (exactly two occurrences).
+     → `"${cov_args[@]}" "${tm_args[@]}" ${{ inputs.pytest-args }}` (exactly two occurrences),
+     and the floor comment line `# which pytest-cov enforces; the workflow never passes its own.`
+     → two lines at the same indent, `# which pytest-cov enforces; the workflow passes none of its
+     own,` and `# except --cov-fail-under=0 on a testmon-selected run.` (exactly one occurrence).
      The check computes the expected text from the baseline and compares it, with the
      unified-diff report it already prints.
    - The existing `Native build env` allowance is folded into the baseline (it is in `5bf399f`)
@@ -548,8 +551,8 @@ after `Skip if tested` with a skip conjunct, and widens `Check out the shared sc
     plan/restore/decide steps stay immediately before `pytest`.
   - `if` comparison: each of the four new steps' `if` is compared, string-exact, in #20's
     guarded form of its §4.2 `if` X: `${{ steps.tested.outputs.skip != 'true' && (X) }}`, with
-    X the §4.2 expression without its `${{ }}`. The same applies to `pytest`, whose `env` and
-    `run` allowances (§4.7 item 3) are unchanged.
+    X the §4.2 expression without its `${{ }}`. `pytest` has no §4.2 `if`: its `if` is #20's guard
+    as #20 sets it, and its `env` and `run` allowances (§4.7 item 3) are unchanged.
   - Shared scripts: `Check out the shared scripts`' expected `if` is the union string `${{
     inputs.native-package != '' || inputs.native-module != '' || inputs.testmon ||
     inputs.testmon-data-paths != '' || (job.workflow_sha != '' && job.workflow_repository !=
@@ -752,3 +755,8 @@ Round 1 (`spec-review-r1/triage.jsonl`, reviewed at `df3d7eb`; s1..s10 = kept ro
 Round 2 (`spec-review-r2/triage.jsonl`, reviewed at `a63ed84`):
 
 - r2-n1: applied — §4.9 first bullet says the §4.7 allowances are adapted at re-merge and names Save's position (after `Upload coverage and pyright reports`, before `Re-publish the PR run's reports`), the guarded-`if` comparison, and the union `if` string for `Check out the shared scripts`.
+
+Plan review r1 (`plan-review-r1/triage.jsonl`, reviewed at `3676099`):
+
+- p4: applied — §4.7 item 3 allows a third exact `run` replacement rewording the pytest floor comment to cover `--cov-fail-under=0` on a testmon-selected run.
+- p5: applied — §4.9 states that `pytest` has no §4.2 `if` and takes #20's guard as #20 sets it.
