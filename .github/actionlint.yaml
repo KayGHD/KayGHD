@@ -8,3 +8,6 @@ paths:
   '**/python-test.yml':
     ignore:
       - 'property "workflow_(sha|repository)" is not defined in object type'
+  '**/python-lint.yml':
+    ignore:
+      - 'property "workflow_(sha|repository)" is not defined in object type'
