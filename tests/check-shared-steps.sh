@@ -13,10 +13,13 @@
 # The five skip-if-tested steps ("Find a PR run that tested this state", "Download the
 # PR run's record and reports", "Skip if tested", "Record the tested state", "Upload the
 # tested record") sit in python-test.yml `test`, python-lint.yml `lint` and rust-pyo3.yml
-# `rust` and `python`, equal key for key to python-test.yml's, except `env.TESTED_JOB`
-# (the `<workflow file>:<job id>` of the job) and `env.REPORTS_ID` (python-test.yml reads
-# the reports step's artifact id; every other job sets ''). In python-test.yml the
-# `if` of the download, record and upload steps is pinned. The cache steps' hosted-only
+# `rust` and `python`, equal key for key to python-test.yml's, except, on "Find a PR run
+# that tested this state" and "Record the tested state" only, `env.TESTED_JOB` (the
+# `<workflow file>:<job id>` of the job, required there), and on the record step only,
+# `env.REPORTS_ID` (python-test.yml reads the reports step's artifact id; every other job
+# sets ''). In python-test.yml the find and decide steps carry no `if`, the `if` of the
+# download, record and upload steps is pinned, and "Re-publish the PR run's reports"
+# (python-test.yml only) is pinned key for key. The cache steps' hosted-only
 # `if` also requires that the job was not skipped as already tested.
 # In rust-pyo3.yml, job `python` carries the steps "Cargo workspaces for the cache
 # (GitHub-hosted)" and "rust-cache (GitHub-hosted)", each equal key for key, `if`
@@ -187,8 +190,21 @@ PINNED_IF = {
         "&& steps.tested-find.outputs.record-name != '' }}"
     ),
 }
-PER_JOB_ENV = ("TESTED_JOB", "REPORTS_ID")
 REPORTS_ID = "${{ steps.reports.outputs.artifact-id }}"
+REPUBLISH = "Re-publish the PR run's reports"
+REPUBLISH_STEP = {
+    "name": REPUBLISH,
+    "if": "${{ steps.tested.outputs.skip == 'true' && steps.tested.outputs.reports-dir != '' }}",
+    "uses": "actions/upload-artifact@v7",
+    "with": {
+        "name": "reports",
+        "path": "${{ steps.tested.outputs.reports-dir }}",
+        "retention-days": 14,
+        "if-no-files-found": "error",
+    },
+}
+# The env keys that differ per job, by step name.
+PER_JOB_ENV = {FIND: ("TESTED_JOB",), RECORD: ("TESTED_JOB", "REPORTS_ID")}
 
 
 def new_steps(job):
@@ -197,13 +213,28 @@ def new_steps(job):
 
 
 def common(step):
-    """The step minus the per-job env keys."""
-    env = {k: v for k, v in (step.get("env") or {}).items() if k not in PER_JOB_ENV}
+    """The step minus the env keys that differ per job for that step."""
+    drop = PER_JOB_ENV.get(step.get("name"), ())
+    env = {k: v for k, v in (step.get("env") or {}).items() if k not in drop}
     rest = {k: v for k, v in step.items() if k != "env"}
     return {**rest, **({"env": env} if "env" in step else {})}
 
 
 py_new = new_steps(py_jobs["test"])
+for name in (FIND, DECIDE):
+    if name in py_new and "if" in py_new[name]:
+        failures.append(
+            f"python-test.yml job 'test' step {name!r} must have no if, "
+            f"got {py_new[name]['if']!r}"
+        )
+py_republish = [s for s in py_jobs["test"].get("steps") or [] if s.get("name") == REPUBLISH]
+if len(py_republish) != 1:
+    failures.append(f"python-test.yml job 'test' must have exactly one step {REPUBLISH!r}")
+elif py_republish[0] != REPUBLISH_STEP:
+    failures.append(
+        f"python-test.yml job 'test' step {REPUBLISH!r} differs from the contract: "
+        f"expected {REPUBLISH_STEP!r}, got {py_republish[0]!r}"
+    )
 for name, want in PINNED_IF.items():
     if name in py_new and py_new[name].get("if") != want:
         failures.append(
@@ -229,7 +260,7 @@ for file_name, jobs in (
             step = have[name]
             env = step.get("env") or {}
             want_job = f"{file_name}:{job_id}"
-            if env.get("TESTED_JOB") != want_job:
+            if name in (FIND, RECORD) and env.get("TESTED_JOB") != want_job:
                 failures.append(
                     f"{where} step {name!r} env.TESTED_JOB must be {want_job!r}, "
                     f"got {env.get('TESTED_JOB')!r}"
