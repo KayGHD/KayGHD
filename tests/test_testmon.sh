@@ -346,4 +346,36 @@ assert_eq 1 "$RC" "U1 exit"
 assert_contains "$OUT" "::error::usage: testmon.sh <plan|decide>" "U1 usage"
 teardown_sandbox
 
+# run_pytest_step TESTMON_ARGS: the extracted pytest step, with the caller's pytest-args
+# fixed to `-m "not slow" -rA`, runs against a stub pytest that logs each argument in
+# brackets (an empty argument shows as []).
+run_pytest_step() {
+  local step="$SANDBOX/pytest-step.sh"
+  extract_run "$REPO_DIR/.github/workflows/python-test.yml" pytest "$step" || fail "extract pytest"
+  sed -i 's|\${{ inputs.pytest-args }}|-m "not slow" -rA|g' "$step"
+  mkdir -p .venv/bin
+  cat >.venv/bin/pytest <<'STUB'
+#!/bin/sh
+printf '[%s]' "$@" >"$SANDBOX/pytest-args.log"
+STUB
+  chmod +x .venv/bin/pytest
+  run_capture env GPU_LOCK=false COVERAGE=false SANDBOX="$SANDBOX" \
+    TESTMON_ARGS="$1" bash --noprofile --norc -eo pipefail "$step"
+}
+
+# S1 no testmon arguments: pytest gets the caller's arguments alone
+setup_sandbox
+run_pytest_step ""
+assert_eq 0 "$RC" "S1 exit"
+assert_eq '[-m][not slow][-rA]' "$(cat "$SANDBOX/pytest-args.log")" "S1 pytest argv"
+teardown_sandbox
+
+# S2 selection arguments land before the caller's, as separate words
+setup_sandbox
+run_pytest_step "--testmon-forceselect --cov-fail-under=0"
+assert_eq 0 "$RC" "S2 exit"
+assert_eq '[--testmon-forceselect][--cov-fail-under=0][-m][not slow][-rA]' \
+  "$(cat "$SANDBOX/pytest-args.log")" "S2 pytest argv"
+teardown_sandbox
+
 finish

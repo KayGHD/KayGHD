@@ -69,6 +69,27 @@ run_capture() {
   RC=$?
 }
 
+# extract_run WORKFLOW STEP_NAME DEST: writes the run body of job test's step STEP_NAME in
+# WORKFLOW to DEST; fails when no step has that name.
+extract_run() {
+  uvx --from pyyaml==6.0.2 python - "$1" "$2" "$3" <<'PY'
+import sys
+
+import yaml
+
+path, name, dest = sys.argv[1:4]
+with open(path, encoding="utf-8") as f:
+    steps = yaml.safe_load(f)["jobs"]["test"]["steps"]
+for step in steps:
+    if step.get("name") == name:
+        with open(dest, "w", encoding="utf-8") as out:
+            out.write(step["run"])
+        sys.exit(0)
+print(f"no step named {name!r}", file=sys.stderr)
+sys.exit(1)
+PY
+}
+
 finish() {
   if ((FAILURES > 0)); then
     echo "$(basename "$0"): $FAILURES failure(s)" >&2

@@ -7,33 +7,12 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 WORKFLOW="$REPO_DIR/.github/workflows/python-test.yml"
 
-# extract_run STEP_NAME DEST: writes the step's run body to DEST; fails when no step has
-# that name.
-extract_run() {
-  uvx --from pyyaml==6.0.2 python - "$WORKFLOW" "$1" "$2" <<'PY'
-import sys
-
-import yaml
-
-path, name, dest = sys.argv[1:4]
-with open(path, encoding="utf-8") as f:
-    steps = yaml.safe_load(f)["jobs"]["test"]["steps"]
-for step in steps:
-    if step.get("name") == name:
-        with open(dest, "w", encoding="utf-8") as out:
-            out.write(step["run"])
-        sys.exit(0)
-print(f"no step named {name!r}", file=sys.stderr)
-sys.exit(1)
-PY
-}
-
 # each step body is extracted once and reused by every case
 CHECK_SH=$(mktemp)
 PYTEST_SH=$(mktemp)
 trap 'rm -f "$CHECK_SH" "$PYTEST_SH"' EXIT
-extract_run "Check GPU lock inputs" "$CHECK_SH" || fail "extract the check step"
-extract_run pytest "$PYTEST_SH" || fail "extract the pytest step"
+extract_run "$WORKFLOW" "Check GPU lock inputs" "$CHECK_SH" || fail "extract the check step"
+extract_run "$WORKFLOW" pytest "$PYTEST_SH" || fail "extract the pytest step"
 
 # run_check: runs the extracted check step with the given extra env assignments.
 run_check() {

@@ -83,3 +83,36 @@ Call `python-test.yml` with `native-package: <dist name>` and `native-module: <m
 | `native-module` | string, `''` | Dotted module imported from the job venv after the install and before the pyright ratchet; the job fails if it does not import. Usable without `native-package`. |
 
 Testing both backends in one job is the caller's pytest suite, with a CI-only guard that fails when the extension is missing.
+
+## Python tests: python-test.yml
+
+### pytest-testmon selection
+
+`python-test.yml` can run only the tests that a pull request affects, using pytest-testmon. The selection is opt-in: a caller that sets neither input below runs the same steps as before.
+
+| `python-test.yml` input or output | Type, default | Contract |
+|---|---|---|
+| `testmon` (input) | boolean, `false` | Turns testmon on. `schedule` and `workflow_dispatch` runs run the whole suite and record; `pull_request` runs restore the newest record and run only the affected tests; every other event, `push` included, runs as without testmon. |
+| `testmon-data-paths` (input) | string, `''` | Newline-separated globs of non-Python files the tests read. A pull request that changes any of them runs the whole suite. Setting it without `testmon` fails the job. |
+| `testmon-selected` (output) | `'true'` or `'false'` | `'true'` when pytest ran a selection, with the coverage floor off. `'false'` on every other run, and for every caller without `testmon`. |
+
+Behaviour per event:
+
+- **Record** (`schedule`, `workflow_dispatch`): the whole suite runs with `--testmon-noselect` and every gate, the coverage floor included. When the job succeeds, `.testmondata` is saved to the Actions cache under a key that carries the date.
+- **Select** (`pull_request`): the newest record for the same workflow inputs is restored. If one exists, is at most 8 days old, and the pull request changes no force-full path, pytest runs with `--testmon-forceselect`, so only the affected tests that also match the caller's `-m` run. The coverage floor is off (`--cov-fail-under=0`, passed only when `coverage` is on); diff coverage still applies. Otherwise the whole suite runs as without testmon.
+- **Full** (every other event): the whole suite runs, with no testmon option.
+
+Caller contract:
+
+- `pytest-testmon` is in the locked `dev` extra; the job fails when it cannot be imported from the job venv.
+- The caller workflow has a weekly `schedule:` and a `workflow_dispatch:` trigger, so a record exists.
+- The calling job's `cache-mode` is not below `write`.
+- The caller's `coverage-gates` job skips its ratchet and runs the diff-only check when `testmon-selected == 'true'`.
+
+The 8-day rule: a record older than 8 days is not used, and the run is a whole-suite run. A weekly schedule keeps the newest record at most 7 days old while every scheduled run is green; a second missed or red week turns selection off.
+
+Force-full rules: the whole suite runs when the pull request changes a path matching a `testmon-data-paths` glob or one of the built-in patterns `pyproject.toml`, `*/pyproject.toml`, `pytest.ini`, `tox.ini`, `setup.cfg`, `.coveragerc`, `uv.lock`, `conftest.py` and `*/conftest.py`. Patterns follow bash rules: `*` also matches `/`, so `tests/fixtures/*` covers every depth below it. A pull request whose changed-file list cannot be read is also a whole-suite run.
+
+A `-k` expression or a `file.py::test` node id in `pytest-args` combines with the selection by intersection: only a test that both is affected and matches runs.
+
+Self-hosted runners reach the record through GitHub's cache service, as GitHub-hosted runners do.
