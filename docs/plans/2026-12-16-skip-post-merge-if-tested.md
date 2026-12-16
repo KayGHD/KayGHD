@@ -1,6 +1,6 @@
 ---
 Spec: docs/specs/2026-12-16-skip-post-merge-if-tested.md
-Status: Draft for review
+Status: Plan-ready
 Effort: 3.2 days (spec §8 phases 1-4 = 3 d; phase 5 is handed to the orchestrator)
 Dependencies: none in code; sibling branch `feat/21-testmon-selection` edits two of the same files (Task 0)
 Last revised: 2026-12-16
@@ -17,7 +17,7 @@ Skeleton:
   - "Task 9: python-test.yml wiring"
   - "Task 10: python-lint.yml wiring and actionlint.yaml entry"
   - "Task 11: rust-pyo3.yml wiring and README section"
-  - "Task 12: open the PR, then review it"
+  - "Task 12: PR, review and merge (orchestrator pipeline)"
 ---
 
 # Skip the post-merge run when its tree passed on the PR — Implementation Plan
@@ -110,7 +110,7 @@ Run: `bash tests/test_skip_if_tested.sh` — Expected: FAIL on C1-C4 (the fake i
 
 **Goal:** `find` computes the §4.2 preimage and record name and stops before any API call off the default-branch push path or when the input is off (§4.3 `find` 1-3).
 **Files:** Create `.github/scripts/skip-if-tested.sh`; Modify `tests/test_skip_if_tested.sh`.
-**Interfaces — Produces:** the Script interface above (`find_record`, the preimage function), `preimage.json`. Test helper `baseline()`: `setup_sandbox`, a one-commit git repo in `$SANDBOX/ws`, `GITHUB_STEP_SUMMARY=$SANDBOX/summary`, the §4.3 env with `GITHUB_REPOSITORY=KayGHD/PenStock`, `CALLER_WORKFLOW_REF=KayGHD/PenStock/.github/workflows/test.yml@refs/heads/master`, `DEFAULT_BRANCH=master`, `GITHUB_API_URL=https://api.github.com`, `GH_TOKEN=ghs_fake_token_for_tests_0123`, `TESTED_MATRIX=null`.
+**Interfaces — Produces:** the Script interface above (`find_record`, the preimage function), `preimage.json`. Test helper `baseline()`: `setup_sandbox`, a one-commit git repo in `$SANDBOX/ws`, `GITHUB_STEP_SUMMARY=$SANDBOX/summary`, the §4.3 env with `GITHUB_REPOSITORY=KayGHD/PenStock`, `CALLER_WORKFLOW_REF=KayGHD/PenStock/.github/workflows/test.yml@refs/heads/master`, `DEFAULT_BRANCH=master`, `GITHUB_API_URL=https://api.github.com`, `GH_TOKEN=ghs_fake_token_for_tests_0123`, `TESTED_MATRIX=null`, `GITHUB_WORKFLOW=test`, `GITHUB_SHA=$(git rev-parse HEAD)`, `GITHUB_RUN_ID=777`, `GITHUB_RUN_ATTEMPT=1`.
 
 - [ ] **Step 1: Write failing cases K1, K2, K3, K4, K5, T1 and F1 (find part)** exactly as the §5.1 table, plus:
   - `K6`: `TESTED_INPUTS` with a value `"-k 'a and b'\nline2"` (quotes, spaces, an escaped newline) in two key orders → equal non-empty `record-name`, exit 0.
@@ -128,7 +128,7 @@ Run: `bash tests/test_skip_if_tested.sh` — Expected: FAIL (script missing).
 
 **Goal:** `find` steps 4-8 (§4.3): list, filter and sort candidates, accept the first valid run, find its `reports` id.
 **Files:** Modify `.github/scripts/skip-if-tested.sh`, `tests/test_skip_if_tested.sh`.
-**Interfaces — Consumes:** Task 1 fake and fixtures; Task 2 `baseline()`. **Produces:** helper `route <status> <path?query> <fixture> [jq-filter]` that writes the fixture (through the filter) into `$FAKE_API_DIR` and appends the route; every list fixture is filtered to set `.artifacts[].name` to the case's record name.
+**Interfaces — Consumes:** Task 1 fake and fixtures; Task 2 `baseline()`. **Produces:** helper `route <status> <path?query> <fixture> [jq-filter]` that writes the fixture (through the filter) into `$FAKE_API_DIR` and appends the route; every list fixture is filtered to set `.artifacts[].name` to the case's record name, which the case first reads from a `find` run with `GITHUB_EVENT_NAME=pull_request` in the same env (the event is not in the preimage).
 
 - [ ] **Step 1: Write failing cases F2-F9 (find parts)** per §5.1, on a push to `refs/heads/master`. Case-specific field changes go through the `route` jq filter on the real fixture, one field per case, as the spec does for `name`: F5 sets `head_repository_id` to `repository_id + 1`; F6 orders two candidates older-first with the newer's run → `run-push.json`; F7 routes the run to `run-lint-pr.json`; F9 routes reports to `run-lint-reports.json`. Assert `reason`/`reason-detail` in `$GITHUB_OUTPUT` (summaries come in Task 5), `run-attempt` equal to the fixture's `run_attempt`, and the `runs/` call order in `$CALLS_LOG`. Add:
   - `F10`: six candidates, every run `run-push.json` → exactly five `actions/runs/` calls; `reason=R-reject`.
@@ -202,7 +202,7 @@ Expected: both exit 0; `$GITHUB_OUTPUT` has `match=false`, `reason=R-none`; summ
 
 - [ ] **Step 1: Extend the check:**
   - `Check out the shared scripts` in python-lint `lint` equals python-test's except `if`; `Locate this workflow's commit` stays required only in python-test and rust-pyo3.
-  - The five new steps in python-test `test`, python-lint `lint`, rust-pyo3 `rust`, `python` equal python-test's key for key except `env.TESTED_JOB`, which must equal `<workflow file>:<job id>`.
+  - The five new steps in python-test `test`, python-lint `lint`, rust-pyo3 `rust`, `python` equal python-test's key for key except `env.TESTED_JOB`, which must equal `<workflow file>:<job id>`, and the record step's `env.REPORTS_ID`, which must be `${{ steps.reports.outputs.artifact-id }}` in python-test and `''` in every other job (actionlint 1.7.12.25 rejects `steps.reports` where no step has that id).
   - In python-test (the reference), `Download …` `if` is `${{ steps.tested-find.outputs.match == 'true' }}`, `Record the tested state` `if` is `${{ success() && github.event_name == 'pull_request' }}`, `Upload the tested record` `if` is `${{ success() && github.event_name == 'pull_request' && steps.tested-find.outputs.record-name != '' }}` (a failed PR job never records).
   - `HOSTED_ONLY` becomes `${{ steps.tested.outputs.skip != 'true' && (runner.environment != 'self-hosted') }}`.
 - [ ] **Step 2: Run** `bash tests/check-shared-steps.sh` — Expected: exit 1 with lines naming the missing new steps (no traceback).
@@ -223,18 +223,18 @@ Expected: both exit 0; `$GITHUB_OUTPUT` has `match=false`, `reason=R-none`; summ
 
 **Goal:** python-lint `lint` per §4.5; actionlint config entry.
 **Files:** Modify `.github/workflows/python-lint.yml`, `.github/actionlint.yaml` (add `'**/python-lint.yml'` with the same ignore line).
-**Interfaces — Consumes:** Task 9's steps, copied verbatim except `TESTED_JOB: python-lint.yml:lint`.
+**Interfaces — Consumes:** Task 9's steps, copied verbatim except `TESTED_JOB: python-lint.yml:lint` and the record step's `REPORTS_ID: ''`.
 
 - [ ] **Step 1: RED** — `bash tests/check-skip-additive.sh; bash tests/check-shared-steps.sh` → lines starting `python-lint.yml`.
 - [ ] **Step 2: Edit:** input; `Check out the shared scripts` after `actions/checkout@v7` (copy of python-test's, Task 7 `if`, no `Locate`); decision steps; 9 guarded steps; two record steps.
-- [ ] **Step 3: Verify** — no `python-lint.yml` lines from both checks; actionlint exit 0. If actionlint flags `steps.reports` as undefined in this job, apply the §4.5 fallback: python-lint and rust-pyo3 record steps set `REPORTS_ID: ''`, and Task 8's parity excludes `env.REPORTS_ID` like `env.TESTED_JOB` (edit `tests/check-shared-steps.sh` in this task).
+- [ ] **Step 3: Verify** — no `python-lint.yml` lines from both checks; actionlint exit 0. actionlint 1.7.12.25 flags `steps.reports` as undefined in a job without that step id, which is why this job's record step sets `REPORTS_ID: ''` (spec §4.5; Task 8's parity already allows it).
 - [ ] **Step 4: Commit** `feat(python-lint): skip the default-branch push when the PR run tested this state`
 
 ### Task 11: rust-pyo3.yml wiring and README (sonnet, 0.25 d)
 
 **Goal:** Both rust-pyo3 jobs per §4.5; README section per §4.10.
 **Files:** Modify `.github/workflows/rust-pyo3.yml`, `README.md` (new `## Skipping the post-merge run` section, before `## Rust + PyO3 + maturin: rust-pyo3.yml`).
-**Interfaces — Consumes:** Task 9's steps with `TESTED_JOB: rust-pyo3.yml:rust` / `rust-pyo3.yml:python`.
+**Interfaces — Consumes:** Task 10's (python-lint's) steps, including its record step's `REPORTS_ID: ''`, with `TESTED_JOB: rust-pyo3.yml:rust` / `rust-pyo3.yml:python`.
 
 - [ ] **Step 1: RED** — `bash tests/check-skip-additive.sh; bash tests/check-shared-steps.sh` → lines starting `rust-pyo3.yml`; `grep -c '^## Skipping the post-merge run$' README.md` → `0`.
 - [ ] **Step 2: Edit rust-pyo3.yml:** input; decision steps after `Check out the shared scripts` in each job; guard every later baseline step (the two cache steps' `if` becomes the guarded `runner.environment != 'self-hosted'`; `save-if` unchanged); two record steps.
@@ -246,20 +246,15 @@ Expected: both exit 0; `$GITHUB_OUTPUT` has `match=false`, `reason=R-none`; summ
 
 ---
 
-### Task 12: Open the PR, then review it (orchestrator's pipeline; no estimate)
+### Task 12: PR, review and merge (orchestrator's pipeline; no estimate)
 
-1. `/superpowers:finishing-a-development-branch`, option 2 (push and create a PR); re-run the Task 0 drift check first. Arm `kayghd:pr-checks-watch` on the PR.
-2. `/pr-review-toolkit:review-pr` over `git diff origin/main...HEAD`.
-3. `gh pr comment <n> --body-file <summary-file>`.
-4. `/superpowers:receiving-code-review`: verify each finding, fix confirmed ones (re-run the touched `tests/*.sh`), push back with evidence otherwise, push, re-arm the watch.
-
-**Verification:** review summary is a PR comment; every Critical/Important finding is fixed (commit named) or rebutted in a PR comment; every check passes. Merging is the user's call.
+No implementer action. The orchestrator's pipeline steps 10-12 (simplify, code review, verify-change, its own merge) own the PR, its review and the merge; re-run the Task 0 drift check before the PR. The repo has no CI of its own (profile `required_checks: []`), so there are no checks to watch.
 
 ---
 
 ## Verification handed to the orchestrator
 
-Not implementer tasks; run after code review, in this order. Before Stage A, put spec §7 row 6 to the user (the probe copies real toolkit/tcs-patterns trees onto GitHub-hosted runners; ask whether that is acceptable under `~/.claude/reference/real-data-only.md`).
+Not implementer tasks; run after code review, in this order. Spec §7 row 6 is settled by orchestrator ruling R10 (ACCEPT-AS-IS: the copied toolkit/tcs-patterns trees are real code, not a synthetic stand-in).
 
 **Stage A — private probe repo (§5.4):**
 1. `gh repo create KayGHD/skip-if-tested-probe --private`; content = `KayGHD/kayghd-toolkit` `main` HEAD tree.
@@ -273,3 +268,11 @@ Not implementer tasks; run after code review, in this order. Before Stage A, put
 **Rollout (§4.11, after merge):** (1) PenStock PR adds `actions: read` and pins `test.yml`/`lint.yml` to the merge SHA; (2) observe on PenStock `master` two pushes that skip with the A3 checks and `coverage-gates` green, and one push that runs full with a correct reason; (3) the user moves `v2` to the merge commit; PenStock repins to `@v2`, keeping `actions: read`.
 
 ## Review triage
+
+- p1: applied — spec §4.6 skip block now reads "None of the job's own steps ran." (plan Global Constraints copies §4.6 verbatim); spec triage line added.
+- p2: applied — Task 11 Interfaces: copies Task 10's (python-lint's) steps with `REPORTS_ID: ''`.
+- p3: applied — fallback unconditional: Task 8 parity bullet excludes `env.REPORTS_ID` (python-test `steps.reports…`, others `''`); Task 10 Interfaces and Step 3; spec §4.5, §5.2, §7 row 5 amended.
+- p4: applied — "Verification handed to the orchestrator" points to ruling R10 instead of asking the user.
+- p5: applied — Task 12 is the orchestrator's pipeline steps 10-12, no implementer action, no checks to watch.
+- p6: applied — Task 3 Interfaces: record name read from a prior `pull_request` `find` in the same env.
+- p7: applied — Task 2 `baseline()` sets `GITHUB_WORKFLOW`, `GITHUB_SHA`, `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`.

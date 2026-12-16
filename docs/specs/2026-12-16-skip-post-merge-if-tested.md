@@ -331,7 +331,7 @@ the `reports` upload step's `artifact-id`, empty in the two workflows without on
 
 ### 4.5 Skip mechanics and guarded steps (R6)
 
-Five new steps, identical in every job except `env.TESTED_JOB` (checked, §5.2):
+Five new steps, identical in every job except `env.TESTED_JOB` and the record step's `env.REPORTS_ID` (checked, §5.2):
 
 ```yaml
       - name: Find a PR run that tested this state
@@ -395,11 +395,11 @@ Five new steps, identical in every job except `env.TESTED_JOB` (checked, §5.2):
 
 (The `env: {…}` lines above are shorthand: each `…` is the same-named `steps.tested-find.outputs.*` value (`REASON_DETAIL` ← `reason-detail`, `RUN_ATTEMPT` ← `run-attempt`, and so on); the plan writes them out. `Find` and the two record steps run `bash .kayghd-ci/…` directly: with no shared scripts they fail under `continue-on-error`, `Find`'s outputs stay empty, and the upload step is skipped by its `record-name != ''` test.) A failed record or upload never fails a PR job: the cost is a later full run.
 
-`REPORTS_ID` for the record step must be identical across jobs for the parity check: python-test
-uses `${{ steps.reports.outputs.artifact-id }}` and the others have no step `reports`, where the
-expression evaluates empty. So the record step is literally identical everywhere (verify the
-empty evaluation with actionlint; if it flags an undefined step id, fall back to excluding
-`env.REPORTS_ID` from parity the same way as `TESTED_JOB`).
+`REPORTS_ID` for the record step: python-test uses `${{ steps.reports.outputs.artifact-id }}`;
+python-lint and rust-pyo3 set `REPORTS_ID: ''`, because actionlint 1.7.12.25 rejects
+`steps.reports` in a job without that step id (`property "reports" is not defined in object
+type {}`, plan-review spike). The parity check excludes `env.REPORTS_ID` the same way as
+`env.TESTED_JOB`.
 
 **Guard.** Every step after `Skip if tested` and before `Record the tested state`, except python-test's
 re-publish step, gets its `if` rewritten mechanically from its baseline `if` X:
@@ -464,7 +464,7 @@ written only on a push to the default branch (`decide`); other events only log.
 
 Tree `<tree12>` (commit `<sha12>`) was tested by [<caller workflow name> #<run_number>](<run_url>)
 on `pull_request`, at test merge commit `<record.commit 12>`, with the same shared-workflow
-revision (`<wf_sha12>`), job `<TESTED_JOB>`, inputs and matrix leg. No later step ran.
+revision (`<wf_sha12>`), job `<TESTED_JOB>`, inputs and matrix leg. None of the job's own steps ran.
 <"Its `reports` artifact was re-published." | "That run published no `reports` for this job.">
 Set `skip-if-tested: false` to always run in full.
 ```
@@ -599,7 +599,8 @@ substituted).
   `lint`, equal except `if` (`Locate this workflow's commit` stays required only in python-test
   and rust-pyo3); the five new steps equal key-for-key across python-test `test`, python-lint `lint`,
   rust-pyo3 `rust` and `python`, except `env.TESTED_JOB`, which must equal
-  `<workflow file>:<job id>`; the `HOSTED_ONLY` assertion (`:128-132`) compares against the
+  `<workflow file>:<job id>`, and the record step's `env.REPORTS_ID` (python-test
+  `${{ steps.reports.outputs.artifact-id }}`, every other job `''`); the `HOSTED_ONLY` assertion (`:128-132`) compares against the
   guarded form.
 - `uvx --from actionlint-py==1.7.12.25 actionlint` → exit 0.
 - `bash tests/run.sh` → `all N file(s) passed`, N = 8 (7 today − 1 retired + 2 new).
@@ -678,7 +679,7 @@ moves.
 | 2 | Layout of a `download-artifact` with `artifact-ids` naming one or two artifacts | Settled from source (`src/download-artifact.ts:187-194` at `9000827`): one found artifact → `path` root, two → `path/<name>/`; a missing id only warns. `decide` 5–6 handle both, and a missing record file is `R-dl`. |
 | 3 | Does a `contents: read` token get 403 or 404 on the artifacts list? | `[unspiked]`: both map to R-perm. Stage A5 records which. |
 | 4 | What `toJSON(matrix)` is in a non-matrix job | Irrelevant to correctness (same on PR and push). |
-| 5 | `steps.reports.outputs.artifact-id` in jobs with no step `reports` | Expected empty; if actionlint rejects it, `env.REPORTS_ID` joins `TESTED_JOB` as the parity exception (§4.5). |
+| 5 | `steps.reports.outputs.artifact-id` in jobs with no step `reports` | Settled: actionlint rejects it, so the other jobs set `REPORTS_ID: ''` and `env.REPORTS_ID` joins `TESTED_JOB` as the parity exception (§4.5). |
 | 6 | Probe repo uses copied real code on GitHub-hosted runners | Chosen (§5.4): the only way to get a real default-branch push without touching a real caller's default branch. Flag for the orchestrator: if the user reads the copied toolkit/tcs-patterns trees as a stand-in under the real-data rule, ask before Stage A. |
 | 7 | #21 ownership split (R8) | Provisional, §4.9; tracker confirms. |
 
@@ -719,3 +720,8 @@ Round 2 (`spec-review-r2/summary.md`, reviewed at `cf677cf`):
 - r2-n1: applied — §4.3 `find` 6 no longer compares attempts (it has no record); it outputs `run-attempt`, and `decide` 5 (case D9) owns the comparison as R-mismatch.
 - r2-n2: applied — §5.1 fake curl appends the stdin/`--config` header to `$FAKE_CURL_HEADERS`; S1 asserts the token is there (positive control) and absent from `$CALLS_LOG`/`$OUT`.
 - r2 cosmetic: applied — §4.5 scripts-absent fallback in `Skip if tested` writes the R-off text when `skip-if-tested` is false (step env gains `SKIP_IF_TESTED`).
+
+Plan review r1 (`plan-review-r1/triage.jsonl`, reviewed at `7023421`):
+
+- p1 (plan review): applied — §4.6
+- p3 (plan review): applied — §4.5 `REPORTS_ID` paragraph and five-steps sentence, §5.2 parity bullet, §7 row 5
