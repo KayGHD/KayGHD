@@ -248,8 +248,9 @@ HTTP code, curl exit status, record count and caller path, or tool name the §4.
 3. If `SKIP_IF_TESTED != true`: `match=false`, `reason=R-off`, stop.
 4. `GET $GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts?name=<record-name>&per_page=100`.
    Every API call is `curl -sS --connect-timeout 10 --max-time 30 -o <file> -w '%{http_code}' -H @-
-   <url>`, the token on stdin. HTTP 403/404 → `R-perm`; any other non-2xx, a curl failure
-   (including a connect or total timeout) or unparsable JSON → `R-api`.
+   <url>`, the token on stdin. On this first call (the artifact list), HTTP 403/404 → `R-perm`; any
+   other non-2xx, a curl failure (including a connect or total timeout) or unparsable JSON →
+   `R-api`. On every later call a failure is `R-api` (a 404 on one `runs/<id>` is passed over, step 6).
 5. Candidates: `expired == false`, `workflow_run != null`, `workflow_run.id != null`,
    `workflow_run.repository_id != null`, `workflow_run.head_repository_id ==
    workflow_run.repository_id` (no fork-PR records: a fork PR could otherwise upload an artifact
@@ -262,10 +263,12 @@ HTTP code, curl exit status, record count and caller path, or tool name the §4.
    attempts; it outputs the run's `run_attempt` (its latest attempt) as `run-attempt`, and
    `decide` 5 compares it with the record's. A 404 on one `runs/<id>` passes over that candidate;
    any other error there (non-2xx, curl failure, unparsable JSON) → `R-api`. None accepted →
-   `R-reject` (with the count of candidates before the cap of five, `<n>`, in `reason-detail`). The caller path comes from the `github`
-   context, sourced in §3.6; were it wrong, every lookup would end `R-reject`, a full run.
+   `R-reject` (with the count of candidates before the cap of five, `<n>`, in `reason-detail`).
+   The caller path comes from the `github` context, sourced in §3.6; were it wrong, every lookup
+   would end `R-reject`, a full run.
 7. `GET …/actions/runs/<run id>/artifacts?name=reports`: the newest non-expired artifact by
-   `created_at`, if any, is the run's `reports` id. Uniqueness of names within a run is not
+   `created_at`, if any, is the run's `reports` id; a failed lookup (non-2xx, curl failure,
+   unparsable JSON) → `R-api`. Uniqueness of names within a run is not
    relied on: `download-artifact` lists with `latest: true`
    (`src/download-artifact.ts:126-128` at `9000827`), so an id it drops ends in `R-reports`, a
    false full run only (s8, accepted).
@@ -701,11 +704,11 @@ moves.
 |---|---|---|
 | 1 | Is `GITHUB_JOB` in a called workflow the callee job id? | Sidestepped: `TESTED_JOB` literal per job (§4.2). |
 | 2 | Layout of a `download-artifact` with `artifact-ids` naming one or two artifacts | Settled from source (`src/download-artifact.ts:187-194` at `9000827`): one found artifact → `path` root, two → `path/<name>/`; a missing id only warns. `decide` 5–6 handle both, and a missing record file is `R-dl`. |
-| 3 | Does a `contents: read` token get 403 or 404 on the artifacts list? | `[unspiked]`: both map to R-perm. Stage A5 records which. |
+| 3 | Does a `contents: read` token get 403 or 404 on the artifacts list? | Observed on the probe repo: a token without `actions: read` got HTTP 403 on the artifacts list (Stage A5). Both 403 and 404 still map to R-perm. |
 | 4 | What `toJSON(matrix)` is in a non-matrix job | Irrelevant to correctness (same on PR and push). |
 | 5 | `steps.reports.outputs.artifact-id` in jobs with no step `reports` | Settled: actionlint rejects it, so the other jobs set `REPORTS_ID: ''` and `env.REPORTS_ID` joins `TESTED_JOB` as the parity exception (§4.5). |
 | 6 | Probe repo uses copied real code on GitHub-hosted runners | Chosen (§5.4): the only way to get a real default-branch push without touching a real caller's default branch. Flag for the orchestrator: if the user reads the copied toolkit/tcs-patterns trees as a stand-in under the real-data rule, ask before Stage A. |
-| 7 | #21 ownership split (R8) | Provisional, §4.9; tracker confirms. |
+| 7 | #21 ownership split (R8) | Superseded by the tracker's ruling (§4.9): this change owns the tested-state record, each record carries `selection` (`full`/`partial`, absent reads as `full`), and only a `full` record allows a skip. The record contract is §4.4. |
 
 ## 8. Build sequence
 

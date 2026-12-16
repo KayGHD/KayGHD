@@ -36,7 +36,7 @@ The record must come from a same-repository `pull_request` run of the same calle
 
 ### The summary
 
-A skipped job writes `Skipped: this state passed on a pull request` to its job summary, with a link to the PR run, the tree and commit, and the test merge commit of that run. A job that runs in full on a push to the default branch writes `Ran in full:` and the reason: `skip-if-tested` is false, a tool missing from the runner, the token cannot read Actions, no matching record (a direct push, a base that moved before the merge, a shared-workflow move, or an expired record), a lookup API failure, records found but none from a same-repository `pull_request` run of the caller workflow, a record that does not match, a missing `reports` artifact on the PR run, or a failed download.
+A skipped job writes `Skipped: this state passed on a pull request` to its job summary, with a link to the PR run, the tree and commit, and the test merge commit of that run. A job that runs in full on a push to the default branch writes `Ran in full:` and the reason: `skip-if-tested` is false, a tool missing from the runner, the tested-state key could not be computed, the token cannot read Actions, no matching record (a direct push, a base that moved before the merge, a shared-workflow move, or an expired record), a lookup API failure, records found but none from a same-repository `pull_request` run of the caller workflow, a record that does not match, a missing `reports` artifact on the PR run, or a failed download.
 
 ### Fail-open
 
