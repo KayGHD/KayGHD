@@ -3,6 +3,7 @@
 # whose exact tree already passed on a pull request.
 #
 #   skip-if-tested.sh find
+#   skip-if-tested.sh decide
 #   skip-if-tested.sh record
 #
 # find: computes the tested-state key (the sha256 of a compact, key-sorted JSON preimage of the
@@ -21,6 +22,16 @@
 #   R-api     "HTTP <code>", "curl exit <n>" or "HTTP <code>, unparsable JSON"
 #   R-reject  "<records listed> <caller workflow path>"
 #
+# decide: from find's outputs and the download step's outcome (env FIND_OUTCOME, MATCH, SCOPE,
+# REASON, REASON_DETAIL, DOWNLOAD_OUTCOME, RUN_URL, RUN_NUMBER, RUN_ATTEMPT, REPORTS_ID,
+# RECORD_NAME, DEFAULT_BRANCH) decides whether the job's own steps are skipped. It skips only on
+# a push to the default branch, when the downloaded record (at $RUNNER_TEMP/kayghd-tested/in/,
+# or in/<record name>/ beside in/reports/) carries the local preimage, the run's latest attempt
+# and a full selection (a record without one reads as full), and the reports it names were
+# downloaded. On that path it writes the job summary: the skip, or the reason for a full run.
+# Its outputs skip and reports-dir (the reports to re-publish, or empty) go to $GITHUB_OUTPUT
+# in one append, its last action. Every outcome exits 0.
+#
 # record: writes $RUNNER_TEMP/kayghd-tested/out/kayghd-tested.json, the tested-state record of
 # a green pull_request job: the preimage object (the same one find keys on), the commit
 # (GITHUB_SHA), the run id and attempt as numbers, and reports_artifact_id (REPORTS_ID, a string,
@@ -30,7 +41,8 @@
 # Environment: SKIP_IF_TESTED, TESTED_JOB, TESTED_INPUTS, TESTED_MATRIX, WF_REPO, WF_SHA,
 # GH_TOKEN, DEFAULT_BRANCH, CALLER_WORKFLOW_REF, plus the runner's GITHUB_EVENT_NAME, GITHUB_REF,
 # GITHUB_REPOSITORY, GITHUB_API_URL, RUNNER_TEMP, GITHUB_OUTPUT; record adds GITHUB_SHA,
-# GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT and REPORTS_ID. The token never appears here
+# GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT and REPORTS_ID; decide reads the env named above and the
+# runner's GITHUB_SHA, GITHUB_WORKFLOW (the caller workflow's name) and GITHUB_STEP_SUMMARY. The token never appears here
 # outside an API request header, which curl reads from stdin, and is never printed.
 set -uo pipefail
 
@@ -226,6 +238,130 @@ find_record() {
   lookup "$name" "$dir"
 }
 
+# reason_text CODE DETAIL: the "Ran in full" reason for a reason code and its detail.
+reason_text() {
+  local detail=$2
+  case "$1" in
+    R-off) printf '%s' "\`skip-if-tested\` is false." ;;
+    R-tool) printf '%s' "\`$detail\` is not on the runner's PATH." ;;
+    R-key) printf '%s' "the tested-state key could not be computed ($detail)." ;;
+    R-perm)
+      printf '%s' "the job token cannot read Actions (HTTP $detail): add \`actions: read\` to the calling workflow's \`permissions\`."
+      ;;
+    R-api) printf '%s' "the record lookup failed ($detail)." ;;
+    R-none)
+      printf '%s' "no pull_request run recorded this tree with this workflow revision, job and inputs (a direct push, a base that moved before the merge, a shared-workflow move, or an expired record)."
+      ;;
+    R-reject)
+      printf '%s' "${detail%% *} record(s) found, none from a same-repository pull_request run of \`${detail#* }\`."
+      ;;
+    R-dl) printf '%s' "the PR run's record or reports could not be downloaded ($detail)." ;;
+    R-mismatch) printf '%s' "the PR run's record does not match this job's key ($detail)." ;;
+    R-reports) printf '%s' "the PR run's \`reports\` artifact is missing." ;;
+    *) printf '%s' "the record lookup failed (no reason recorded)." ;;
+  esac
+}
+
+# full_run CODE DETAIL: the decision to run in full, with its summary.
+full_run() {
+  SKIP=false
+  REPORTS_DIR=""
+  SUMMARY="### Ran in full: $(reason_text "$1" "$2")"
+}
+
+# skip_summary RECORD: the skip summary for a record that matched; reads the local preimage.
+skip_summary() {
+  local pre="$RUNNER_TEMP/$SCRATCH_NAME/preimage.json" tree wf_sha job commit reports
+  tree=$(jq -r .tree "$pre")
+  wf_sha=$(jq -r .workflow_sha "$pre")
+  job=$(jq -r .job "$pre")
+  commit=$(jq -r '.commit // ""' "$1")
+  if [[ -n "$REPORTS_DIR" ]]; then
+    reports="Its \`reports\` artifact was re-published."
+  else
+    reports="That run published no \`reports\` for this job."
+  fi
+  printf '%s\n' \
+    '### Skipped: this state passed on a pull request' \
+    '' \
+    "Tree \`${tree:0:12}\` (commit \`${GITHUB_SHA:0:12}\`) was tested by [${GITHUB_WORKFLOW:-} #${RUN_NUMBER:-}](${RUN_URL:-})" \
+    "on \`pull_request\`, at test merge commit \`${commit:0:12}\`, with the same shared-workflow" \
+    "revision (\`${wf_sha:0:12}\`), job \`$job\`, inputs and matrix leg. None of the job's own steps ran." \
+    "$reports" \
+    "Set \`skip-if-tested: false\` to always run in full."
+}
+
+# judge: the decision of decide. Sets SKIP, REPORTS_DIR (the downloaded reports to re-publish,
+# or empty) and SUMMARY (the job summary, empty off the default-branch push path); writes
+# nothing.
+judge() {
+  local dir="$RUNNER_TEMP/$SCRATCH_NAME" in rec="" f local_pre reports
+  in="$dir/in"
+  SKIP=false
+  REPORTS_DIR=""
+  SUMMARY=""
+  if [[ "${GITHUB_EVENT_NAME:-}" != push || "${GITHUB_REF:-}" != "refs/heads/${DEFAULT_BRANCH:-}" ]]; then
+    echo "skip-if-tested: not a push to the default branch, full run."
+    return 0
+  fi
+  if [[ "${FIND_OUTCOME:-}" != success ]]; then
+    full_run R-api "step failed"
+    return 0
+  fi
+  if [[ "${MATCH:-}" != true ]]; then
+    full_run "${REASON:-}" "${REASON_DETAIL:-}"
+    return 0
+  fi
+  if [[ "${DOWNLOAD_OUTCOME:-}" != success ]]; then
+    full_run R-dl "download step ${DOWNLOAD_OUTCOME:-not run}"
+    return 0
+  fi
+  for f in "$in/${RECORD_NAME:-}/kayghd-tested.json" "$in/kayghd-tested.json"; do
+    if [[ -f "$f" ]]; then
+      rec=$f
+      break
+    fi
+  done
+  if [[ -z "$rec" ]]; then
+    full_run R-dl "record file absent"
+    return 0
+  fi
+  local_pre=$(jq -S -c . "$dir/preimage.json" 2>/dev/null)
+  if [[ -z "$local_pre" || "$(jq -S -c .preimage "$rec" 2>/dev/null)" != "$local_pre" ]]; then
+    full_run R-mismatch "the preimage differs"
+    return 0
+  fi
+  if [[ "$(jq -r .run_attempt "$rec")" != "${RUN_ATTEMPT:-}" ]]; then
+    full_run R-mismatch "a later attempt of the PR run"
+    return 0
+  fi
+  if ! jq -e '(.preimage.selection // "full") == "full"' "$rec" >/dev/null; then
+    full_run R-mismatch "the PR run tested a partial selection"
+    return 0
+  fi
+  reports=$(jq -r '.reports_artifact_id // ""' "$rec")
+  if [[ -n "$reports" ]]; then
+    if [[ "$reports" != "${REPORTS_ID:-}" || -z "$(find "$in/reports" -type f -print -quit 2>/dev/null)" ]]; then
+      full_run R-reports ""
+      return 0
+    fi
+    REPORTS_DIR="$in/reports"
+  fi
+  SKIP=true
+  SUMMARY=$(skip_summary "$rec")
+}
+
+decide() {
+  judge
+  if [[ -n "$SUMMARY" ]]; then
+    printf '%s\n' "$SUMMARY" | tee -a "$GITHUB_STEP_SUMMARY"
+  fi
+  {
+    printf 'skip=%s\n' "$SKIP"
+    printf 'reports-dir=%s\n' "$REPORTS_DIR"
+  } >>"$GITHUB_OUTPUT"
+}
+
 # write_record: the record file of this job, built from the shared preimage.
 write_record() {
   local tool dir
@@ -251,9 +387,10 @@ write_record() {
 
 case "${1:-}" in
   find) find_record ;;
+  decide) decide ;;
   record) write_record ;;
   *)
-    echo "usage: skip-if-tested.sh find|record" >&2
+    echo "usage: skip-if-tested.sh find|decide|record" >&2
     exit 2
     ;;
 esac
