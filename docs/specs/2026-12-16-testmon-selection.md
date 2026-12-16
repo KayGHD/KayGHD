@@ -540,8 +540,23 @@ The section is overlap-exempt (profile).
 `tests/check-skip-additive.sh` (`BASELINE=5bf399f`, all three workflows). It guards every step
 after `Skip if tested` with a skip conjunct, and widens `Check out the shared scripts`' `if`
 (#20 spec §4.5, §5.2). When this branch re-merges over it:
-- The one surviving additive check is #20's. #21's allowances (§4.7 items 1–4) are added to
-  it. `check-python-test-additive.sh` is not resurrected.
+- The one surviving additive check is #20's. #21's allowances (§4.7 items 1–4) are adapted to
+  #20's layout as they are added, not copied literally. `check-python-test-additive.sh` is not
+  resurrected. The adaptations:
+  - Position: `Save testmon data` is expected immediately after `Upload coverage and pyright
+    reports` and before `Re-publish the PR run's reports`, not appended last. The
+    plan/restore/decide steps stay immediately before `pytest`.
+  - `if` comparison: each of the four new steps' `if` is compared, string-exact, in #20's
+    guarded form of its §4.2 `if` X: `${{ steps.tested.outputs.skip != 'true' && (X) }}`, with
+    X the §4.2 expression without its `${{ }}`. The same applies to `pytest`, whose `env` and
+    `run` allowances (§4.7 item 3) are unchanged.
+  - Shared scripts: `Check out the shared scripts`' expected `if` is the union string `${{
+    inputs.native-package != '' || inputs.native-module != '' || inputs.testmon ||
+    inputs.testmon-data-paths != '' || (job.workflow_sha != '' && job.workflow_repository !=
+    '') }}`. `Locate this workflow's commit`'s expected `if` is the §4.2 step 1 string (not
+    guarded: it precedes `Skip if tested`).
+  - Inputs, workflow `outputs` and job `outputs` (§4.7 items 1 and 4) are added unchanged
+    beside #20's `skip-if-tested` input.
 - #21's four new steps take #20's skip guard the same way every other post-skip step does
   (the guarded form of their §4.2 `if`: `${{ steps.tested.outputs.skip != 'true' && (X) }}`).
   The three plan/restore/decide steps sit immediately before `pytest`, as in §4.2. `Save testmon
@@ -733,3 +748,7 @@ Round 1 (`spec-review-r1/triage.jsonl`, reviewed at `df3d7eb`; s1..s10 = kept ro
 - s8: applied — §5.3 V4 removes both `testmon` and `testmon-data-paths`.
 - s9: applied — §4.9 places `Save testmon data` after `Upload coverage and pyright reports`, before `Re-publish the PR run's reports`, inside #20's guard, and notes that a skipped push never saves.
 - s10: applied — §4.3 `uv.lock` in the built-ins with the package-reset rationale; §5.1 P7b.
+
+Round 2 (`spec-review-r2/triage.jsonl`, reviewed at `a63ed84`):
+
+- r2-n1: applied — §4.9 first bullet says the §4.7 allowances are adapted at re-merge and names Save's position (after `Upload coverage and pyright reports`, before `Re-publish the PR run's reports`), the guarded-`if` comparison, and the union `if` string for `Check out the shared scripts`.
