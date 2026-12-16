@@ -28,15 +28,15 @@ A skip needs a record from the PR run that matches on all of these:
 - the job's `inputs`;
 - the matrix leg.
 
-The record is an artifact named `kayghd-tested-<sha256 of the key>`, kept 14 days. It holds the key as `preimage` (`v`, `selection`, `tree`, `workflow_repository`, `workflow_sha`, `job`, `inputs`, `matrix`), the commit, the run id and attempt, and `reports_artifact_id`. `selection` is `full` for every run these workflows record, and a record without one reads as `full`. Only a `full` record allows a skip: a record that tested a partial selection of tests never does.
+The record is an artifact named `kayghd-tested-<sha256 of the preimage>`, the preimage being the serialized key, kept 14 days. It holds the key as `preimage` (`v`, `selection`, `tree`, `workflow_repository`, `workflow_sha`, `job`, `inputs`, `matrix`), the commit, the run id and attempt, and `reports_artifact_id`. `selection` is `full` for every run these workflows record, and a record without one reads as `full`. Only a `full` record allows a skip: a record that tested a partial selection of tests never does.
 
-The record must come from a same-repository `pull_request` run of the same caller workflow file, and from that run's latest attempt. The lookup checks the five newest unexpired records of that name. Both runs serialize the key with `jq`, and `jq` major versions can serialize a number differently (for example `1.0` against `1`); a difference of that kind only changes the key, so the cost is a full run, never a wrong skip.
+The record must come from a same-repository `pull_request` run of the same caller workflow file, and from that run's latest attempt. The lookup checks the five newest unexpired same-repository records of that name. Both runs serialize the key with `jq`, and `jq` major versions can serialize a number differently (for example `1.0` against `1`); a difference of that kind only changes the key, so the cost is a full run, never a wrong skip.
 
 `python-test.yml` also re-publishes the PR run's `reports` artifact (coverage and pyright reports) from the skipped job, so consumers of that artifact read it unchanged.
 
 ### The summary
 
-A skipped job writes `Skipped: this state passed on a pull request` to its job summary, with a link to the PR run, the tree and commit, and the test merge commit of that run. A job that runs in full on a push to the default branch writes `Ran in full:` and the reason: `skip-if-tested` is false, a tool missing from the runner, the token cannot read Actions, no matching record (a direct push, a base that moved before the merge, a shared-workflow move, or an expired record), a record that does not match, or a failed download.
+A skipped job writes `Skipped: this state passed on a pull request` to its job summary, with a link to the PR run, the tree and commit, and the test merge commit of that run. A job that runs in full on a push to the default branch writes `Ran in full:` and the reason: `skip-if-tested` is false, a tool missing from the runner, the token cannot read Actions, no matching record (a direct push, a base that moved before the merge, a shared-workflow move, or an expired record), a lookup API failure, records found but none from a same-repository `pull_request` run of the caller workflow, a record that does not match, a missing `reports` artifact on the PR run, or a failed download.
 
 ### Fail-open
 
@@ -46,7 +46,7 @@ A skipped job still pays for the workspace checkout and the shared-scripts check
 
 ### Self-hosted runners
 
-Skips need `curl`, `jq`, `git` and `sha256sum` on the runner `PATH`. Without them the job runs in full and says which tool is missing. The skip also needs the runner to provide `job.workflow_sha` and `job.workflow_repository`: without them `python-test.yml` and `python-lint.yml` check out no shared scripts and run in full, while `rust-pyo3.yml` already fails its `Locate this workflow's commit` step.
+Skips need `curl`, `jq`, `git` and `sha256sum` on the runner `PATH`. Without them the job runs in full and says which tool is missing. The skip also needs the runner to provide `job.workflow_sha` and `job.workflow_repository`: without them `python-lint.yml` and a `python-test.yml` call without native inputs check out no shared scripts and run in full, while `rust-pyo3.yml` and a `python-test.yml` call that sets `native-package` or `native-module` fail at their `Locate this workflow's commit` step, as before.
 
 ## Rust + PyO3 + maturin: rust-pyo3.yml
 
