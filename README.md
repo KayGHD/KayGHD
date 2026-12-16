@@ -108,8 +108,11 @@ Caller contract:
 - The caller workflow has a weekly `schedule:` and a `workflow_dispatch:` trigger, so a record exists.
 - The calling job's `cache-mode` is not below `write`.
 - The caller's `coverage-gates` job skips its ratchet and runs the diff-only check when `testmon-selected == 'true'`.
+- The runner provides `job.workflow_repository` and `job.workflow_sha` (testmon turns on the shared-scripts checkout), `git` able to fetch from `origin`, and `jq` and `sha256sum` on `PATH`.
 
 The 8-day rule: a record older than 8 days is not used, and the run is a whole-suite run. A weekly schedule keeps the newest record at most 7 days old while every scheduled run is green; a second missed or red week turns selection off.
+
+A dependency change that lands on the default branch after the newest record makes testmon re-run every test, while the run still reports a selection (`testmon-selected == 'true'`, coverage floor off), until the next scheduled record. This errs on the side of running more tests.
 
 Force-full rules: the whole suite runs when the pull request changes a path matching a `testmon-data-paths` glob or one of the built-in patterns `pyproject.toml`, `*/pyproject.toml`, `pytest.ini`, `tox.ini`, `setup.cfg`, `.coveragerc`, `uv.lock`, `conftest.py` and `*/conftest.py`. Patterns follow bash rules: `*` also matches `/`, so `tests/fixtures/*` covers every depth below it. A pull request whose changed-file list cannot be read is also a whole-suite run.
 

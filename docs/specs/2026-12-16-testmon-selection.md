@@ -373,7 +373,8 @@ each defined only here: `MAX_AGE_DAYS=8`; `FORMAT=v1`; `FORCE_FULL_BUILTIN` (`py
      `FORCE_FULL_BUILTIN` pattern is matched against each changed path with bash `[[ $path ==
      $glob ]]`. `*` matches `/` too: spike, `tests/fixtures/a/b.pdf` matches `tests/fixtures/*`
      and `*.pdf`, and does not match `src/*`.
-   - A match → `mode=full`, `reason=<path> matches testmon data path <glob>`. The fetch or the
+   - A match → `mode=full`, `reason=<path> matches testmon data path <glob>` for a data path,
+     `reason=<path> matches built-in force-full pattern <glob>` for a built-in. The fetch or the
      diff fails → `mode=full`, `reason=changed files unavailable (<git's message>)`. Fails safe.
    - The built-ins cover the two kinds of change that a selected run would misreport.
      First, pytest and coverage configuration (`pyproject.toml` at any depth, `pytest.ini`,
@@ -738,6 +739,8 @@ Close the draft PRs, delete the three branches and delete the scratch cache entr
 | 5 | marginalia scratch-branch verification V1–V4 (§5.3) | 0.75 d |
 
 ## Review triage
+
+final-F4: applied — §4.3 step 6
 
 Round 1 (`spec-review-r1/triage.jsonl`, reviewed at `df3d7eb`; s1..s10 = kept rows in order; rulings in `spec-review-r1/design-rulings.md`):
 

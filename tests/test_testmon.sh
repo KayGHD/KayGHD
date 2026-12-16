@@ -134,6 +134,16 @@ assert_eq full "$(out mode)" "P6 mode"
 assert_eq "tests/fixtures/a/b.pdf matches testmon data path tests/fixtures/*" "$(out reason)" "P6 reason"
 teardown_sandbox
 
+# P6b a built-in force-full match names itself, not a data path
+setup_sandbox
+mk_venv_stub
+mk_pr_repo add_file uv.lock
+run_plan
+assert_eq 0 "$RC" "P6b exit"
+assert_eq full "$(out mode)" "P6b mode"
+assert_eq "uv.lock matches built-in force-full pattern uv.lock" "$(out reason)" "P6b reason"
+teardown_sandbox
+
 # P7 a nested conftest.py forces a full run
 setup_sandbox
 mk_venv_stub
@@ -352,6 +362,7 @@ teardown_sandbox
 run_pytest_step() {
   local step="$SANDBOX/pytest-step.sh"
   extract_run "$REPO_DIR/.github/workflows/python-test.yml" pytest "$step" || fail "extract pytest"
+  # shellcheck disable=SC2016  # the single-quoted sed pattern is literal on purpose
   sed -i 's|\${{ inputs.pytest-args }}|-m "not slow" -rA|g' "$step"
   mkdir -p .venv/bin
   cat >.venv/bin/pytest <<'STUB'

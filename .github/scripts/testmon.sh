@@ -10,6 +10,14 @@
 # changed file matches a data path or a built-in force-full pattern, or the changed files
 # cannot be listed; every other event runs the whole suite. Refuses DATA_PATHS without
 # TESTMON=true and a job venv without pytest-testmon. Run from the workspace root.
+#
+# decide: from MODE, REASON, PREFIX, MATCHED (the restored cache key, empty when none) and
+# COVERAGE, appends `selected` (true only for a selected run), `selection` (full | partial) and
+# `pytest-args` to $GITHUB_OUTPUT in one write, then one summary line to $GITHUB_STEP_SUMMARY.
+# A record run passes --testmon-noselect; a select run passes --testmon-forceselect (plus
+# --cov-fail-under=0 when COVERAGE=true) only when MATCHED is a record of PREFIX at most
+# MAX_AGE_DAYS old and .testmondata exists; every other case runs the whole suite with no
+# testmon argument. It never fails the job: every row exits 0.
 set -euo pipefail
 
 # A restored record older than this many days is not selected from.
@@ -49,8 +57,8 @@ trim() {
 # the base), prints why the whole suite must run, or nothing when selection is safe. Never
 # fails: a fetch or diff error is itself a reason. DATA_PATHS is newline-separated globs.
 force_full_reason() {
-  local tmp err path glob line
-  local -a changed=() globs=()
+  local tmp err path glob line kind i
+  local -a changed=() globs=() kinds=()
   tmp=$(mktemp -d)
   if ! {
     git rev-parse -q --verify 'HEAD^1' >/dev/null 2>&1 ||
@@ -67,16 +75,20 @@ force_full_reason() {
 
   while IFS= read -r line; do
     line=$(trim "$line")
-    [[ -n $line ]] && globs+=("$line")
+    [[ -n $line ]] && globs+=("$line") && kinds+=("testmon data path")
   done <<<"$1"
-  globs+=("${FORCE_FULL_BUILTIN[@]}")
+  for glob in "${FORCE_FULL_BUILTIN[@]}"; do
+    globs+=("$glob")
+    kinds+=("built-in force-full pattern")
+  done
 
   # first match wins: data paths before built-ins, changed files in git order
-  for glob in "${globs[@]}"; do
+  for i in "${!globs[@]}"; do
+    glob=${globs[i]} kind=${kinds[i]}
     for path in "${changed[@]}"; do
       # shellcheck disable=SC2053  # the right-hand side is a pattern on purpose
       if [[ $path == $glob ]]; then
-        echo "$path matches testmon data path $glob"
+        echo "$path matches $kind $glob"
         return
       fi
     done
