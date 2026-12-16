@@ -105,6 +105,16 @@ on:
         required: false
         type: string
         default: ''
+      skip-if-tested:
+        description: >
+          On a push to the default branch, skip this job when a green pull_request run of the
+          same caller workflow already tested the same tree, shared-workflow revision, job,
+          inputs and matrix leg; the summary links that run. Needs `actions: read` in the
+          caller's permissions; without it the job runs in full. Recording on pull_request runs
+          happens either way.
+        required: false
+        type: boolean
+        default: true
     secrets:
       CI_APP_ID:
         required: false
@@ -172,7 +182,7 @@ jobs:
           echo "shared scripts: $WF_REPO@$WF_SHA"
 
       - name: Check out the shared scripts
-        if: ${{ inputs.native-package != '' || inputs.native-module != '' }}
+        if: ${{ inputs.native-package != '' || inputs.native-module != '' || (job.workflow_sha != '' && job.workflow_repository != '') }}
         uses: actions/checkout@v7
         with:
           repository: ${{ job.workflow_repository }}
@@ -181,7 +191,63 @@ jobs:
           sparse-checkout: .github/scripts
           persist-credentials: false
 
+      - name: Find a PR run that tested this state
+        id: tested-find
+        continue-on-error: true
+        env:
+          SKIP_IF_TESTED: ${{ inputs.skip-if-tested }}
+          CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
+          TESTED_JOB: python-test.yml:test
+          TESTED_INPUTS: ${{ toJSON(inputs) }}
+          TESTED_MATRIX: ${{ toJSON(matrix) }}
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .kayghd-ci/.github/scripts/skip-if-tested.sh find
+
+      - name: Download the PR run's record and reports
+        id: tested-download
+        if: ${{ steps.tested-find.outputs.match == 'true' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ steps.tested-find.outputs.artifact-ids }}
+          run-id: ${{ steps.tested-find.outputs.run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/kayghd-tested/in
+
+      - name: Skip if tested
+        id: tested
+        continue-on-error: true
+        env:
+          SKIP_IF_TESTED: ${{ inputs.skip-if-tested }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          FIND_OUTCOME: ${{ steps.tested-find.outcome }}
+          MATCH: ${{ steps.tested-find.outputs.match }}
+          REASON: ${{ steps.tested-find.outputs.reason }}
+          REASON_DETAIL: ${{ steps.tested-find.outputs.reason-detail }}
+          SCOPE: ${{ steps.tested-find.outputs.scope }}
+          DOWNLOAD_OUTCOME: ${{ steps.tested-download.outcome }}
+          RUN_URL: ${{ steps.tested-find.outputs.run-url }}
+          RUN_NUMBER: ${{ steps.tested-find.outputs.run-number }}
+          RUN_ATTEMPT: ${{ steps.tested-find.outputs.run-attempt }}
+          REPORTS_ID: ${{ steps.tested-find.outputs.reports-id }}
+          RECORD_NAME: ${{ steps.tested-find.outputs.record-name }}
+        run: |
+          s=.kayghd-ci/.github/scripts/skip-if-tested.sh
+          if [[ -f "$s" ]]; then exec bash "$s" decide; fi
+          # no shared scripts (job.workflow_* empty): full run, named on a default-branch push
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]; then
+            if [[ "$SKIP_IF_TESTED" != true ]]; then
+              echo '### Ran in full: `skip-if-tested` is false.' >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo '### Ran in full: this runner gives no `job.workflow_sha`/`job.workflow_repository`, so the shared scripts were not checked out.' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+
       - name: Install uv
+        if: ${{ steps.tested.outputs.skip != 'true' }}
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           # Self-hosted runners keep uv's cache on the host.
@@ -196,25 +262,26 @@ jobs:
       # each job's fresh venv is hardlinked from a warm cache instead of
       # re-downloading every wheel, whatever setup-uv's or uv's defaults are.
       - name: Persistent uv cache (self-hosted)
-        if: ${{ runner.environment == 'self-hosted' }}
+        if: ${{ steps.tested.outputs.skip != 'true' && (runner.environment == 'self-hosted') }}
         run: echo "UV_CACHE_DIR=$HOME/.cache/uv" >> "$GITHUB_ENV"
 
       - name: Set up Python ${{ inputs.python-version }}
+        if: ${{ steps.tested.outputs.skip != 'true' }}
         run: uv python install "${{ inputs.python-version }}"
 
       - name: Set up Rust
-        if: ${{ inputs.native-package != '' }}
+        if: ${{ steps.tested.outputs.skip != 'true' && (inputs.native-package != '') }}
         run: bash .kayghd-ci/.github/scripts/setup-rust.sh
 
       # Through a gated step, not the job env, so a caller without native-package
       # keeps its environment unchanged.
       - name: Native build env
-        if: ${{ inputs.native-package != '' }}
+        if: ${{ steps.tested.outputs.skip != 'true' && (inputs.native-package != '') }}
         run: bash .kayghd-ci/.github/scripts/maturin-env.sh
 
       - name: App token for private git dependencies
         id: app-token
-        if: ${{ inputs.private-deps != '' }}
+        if: ${{ steps.tested.outputs.skip != 'true' && (inputs.private-deps != '') }}
         uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.CI_APP_ID }}
@@ -225,6 +292,7 @@ jobs:
       # --locked (never the frozen mode): it fails when uv.lock is missing or no
       # longer matches pyproject.toml, where the frozen mode installs it stale.
       - name: uv sync (locked)
+        if: ${{ steps.tested.outputs.skip != 'true' }}
         env:
           GH_APP_TOKEN: ${{ steps.app-token.outputs.token }}
           EXTRAS: ${{ inputs.extras }}
@@ -255,7 +323,7 @@ jobs:
       # uv accepts --reinstall-package for any name, so a misspelt native-package,
       # or the module name in its place, would serve a stale cached extension.
       - name: Check the native package is installed
-        if: ${{ inputs.native-package != '' }}
+        if: ${{ steps.tested.outputs.skip != 'true' && (inputs.native-package != '') }}
         env:
           NATIVE_PACKAGE: ${{ inputs.native-package }}
         run: |
@@ -266,7 +334,7 @@ jobs:
           echo "$NATIVE_PACKAGE $got"
 
       - name: Host-matched installs
-        if: ${{ inputs.host-matched != '' }}
+        if: ${{ steps.tested.outputs.skip != 'true' && (inputs.host-matched != '') }}
         env:
           HOST_MATCHED: ${{ inputs.host-matched }}
         run: |
@@ -286,7 +354,7 @@ jobs:
           done
 
       - name: Import the native module
-        if: ${{ inputs.native-module != '' }}
+        if: ${{ steps.tested.outputs.skip != 'true' && (inputs.native-module != '') }}
         env:
           NATIVE_MODULE: ${{ inputs.native-module }}
         run: bash .kayghd-ci/.github/scripts/import-check.sh .venv/bin/python "$NATIVE_MODULE"
@@ -294,7 +362,7 @@ jobs:
       # Ratchet: the error count may fall, never rise. CI never writes the
       # baseline; a fall is reported so the PR author lowers it.
       - name: pyright ratchet
-        if: ${{ inputs.pyright-ratchet }}
+        if: ${{ steps.tested.outputs.skip != 'true' && (inputs.pyright-ratchet) }}
         run: |
           if [[ ! -x .venv/bin/pyright ]]; then
             echo "::error::pyright is not installed in the job venv: add pyright>=1.1 to [project.optional-dependencies] dev and re-lock"
@@ -323,6 +391,7 @@ jobs:
           echo "$line" >> "$GITHUB_STEP_SUMMARY"
 
       - name: pytest
+        if: ${{ steps.tested.outputs.skip != 'true' }}
         env:
           COVERAGE: ${{ inputs.coverage }}
           GPU_LOCK: ${{ inputs.gpu-lock }}
@@ -439,7 +508,7 @@ jobs:
           exit "$rc"
 
       - name: Coverage summary
-        if: ${{ always() && inputs.coverage }}
+        if: ${{ steps.tested.outputs.skip != 'true' && (always() && inputs.coverage) }}
         run: |
           if [[ ! -f coverage.json ]]; then
             echo "no coverage.json (pytest did not reach the report)"
@@ -457,7 +526,8 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload coverage and pyright reports
-        if: ${{ always() }}
+        id: reports
+        if: ${{ steps.tested.outputs.skip != 'true' && (always()) }}
         uses: actions/upload-artifact@v7
         with:
           name: reports
@@ -466,3 +536,39 @@ jobs:
             pyright.json
           retention-days: 14
           if-no-files-found: ignore
+
+      - name: Re-publish the PR run's reports
+        if: ${{ steps.tested.outputs.skip == 'true' && steps.tested.outputs.reports-dir != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: reports
+          path: ${{ steps.tested.outputs.reports-dir }}
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Record the tested state
+        if: ${{ success() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        env:
+          SKIP_IF_TESTED: ${{ inputs.skip-if-tested }}
+          CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
+          TESTED_JOB: python-test.yml:test
+          TESTED_INPUTS: ${{ toJSON(inputs) }}
+          TESTED_MATRIX: ${{ toJSON(matrix) }}
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+          REPORTS_ID: ${{ steps.reports.outputs.artifact-id }}
+        run: bash .kayghd-ci/.github/scripts/skip-if-tested.sh record
+
+      - name: Upload the tested record
+        if: ${{ success() && github.event_name == 'pull_request' && steps.tested-find.outputs.record-name != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.tested-find.outputs.record-name }}
+          path: ${{ runner.temp }}/kayghd-tested/out/kayghd-tested.json
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: error
