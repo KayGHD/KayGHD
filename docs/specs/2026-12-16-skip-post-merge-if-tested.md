@@ -247,8 +247,11 @@ HTTP code, curl exit status, record count and caller path, or tool name the §4.
    `match=false`, `scope=off-default` and stop (log one line, no summary).
 3. If `SKIP_IF_TESTED != true`: `match=false`, `reason=R-off`, stop.
 4. `GET $GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts?name=<record-name>&per_page=100`.
-   HTTP 403/404 → `R-perm`; any other non-2xx, a curl failure or unparsable JSON → `R-api`.
-5. Candidates: `expired == false`, `workflow_run != null`, `workflow_run.head_repository_id ==
+   Every API call is `curl -sS --connect-timeout 10 --max-time 30 -o <file> -w '%{http_code}' -H @-
+   <url>`, the token on stdin. HTTP 403/404 → `R-perm`; any other non-2xx, a curl failure
+   (including a connect or total timeout) or unparsable JSON → `R-api`.
+5. Candidates: `expired == false`, `workflow_run != null`, `workflow_run.id != null`,
+   `workflow_run.repository_id != null`, `workflow_run.head_repository_id ==
    workflow_run.repository_id` (no fork-PR records: a fork PR could otherwise upload an artifact
    under a predictable name), sorted by `created_at` descending; at most the first 5 are checked.
    None → `R-none`.
@@ -257,8 +260,9 @@ HTTP code, curl exit status, record count and caller path, or tool name the §4.
    and `path` equals the caller workflow path parsed from `CALLER_WORKFLOW_REF` (strip
    `$GITHUB_REPOSITORY/` and `@<ref>`). `find` has no record content yet, so it does not compare
    attempts; it outputs the run's `run_attempt` (its latest attempt) as `run-attempt`, and
-   `decide` 5 compares it with the record's. None accepted →
-   `R-reject` (with the count in `reason-detail`). The caller path comes from the `github`
+   `decide` 5 compares it with the record's. A 404 on one `runs/<id>` passes over that candidate;
+   any other error there (non-2xx, curl failure, unparsable JSON) → `R-api`. None accepted →
+   `R-reject` (with the count of candidates before the cap of five, `<n>`, in `reason-detail`). The caller path comes from the `github`
    context, sourced in §3.6; were it wrong, every lookup would end `R-reject`, a full run.
 7. `GET …/actions/runs/<run id>/artifacts?name=reports`: the newest non-expired artifact by
    `created_at`, if any, is the run's `reports` id. Uniqueness of names within a run is not

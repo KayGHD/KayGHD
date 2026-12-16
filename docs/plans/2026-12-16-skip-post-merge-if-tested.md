@@ -61,7 +61,7 @@ Skeleton:
 
 - `find` outputs: `record-name`, `match`, `scope` (`off-default` only), `reason` (§4.6 code), `reason-detail`, `run-id`, `run-url`, `run-number`, `run-attempt`, `record-id`, `reports-id`, `artifact-ids`.
 - `decide` outputs (one grouped append, its last action): `skip`, `reports-dir`. Reads `$RUNNER_TEMP/kayghd-tested/preimage.json` for tree, `workflow_sha` and `job` in the skip summary; the caller workflow name in the skip summary is `$GITHUB_WORKFLOW` (runner default; the `github` context is the caller's, §3.6).
-- API URLs, exactly: `$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts?name=<record-name>&per_page=100`, `…/actions/runs/<id>`, `…/actions/runs/<id>/artifacts?name=reports`. Each call: `curl -sS -o <file> -w '%{http_code}' -H @- <url>` with `Authorization: Bearer $GH_TOKEN` on stdin.
+- API URLs, exactly: `$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts?name=<record-name>&per_page=100`, `…/actions/runs/<id>`, `…/actions/runs/<id>/artifacts?name=reports`. Each call: `curl -sS --connect-timeout 10 --max-time 30 -o <file> -w '%{http_code}' -H @- <url>` (a timeout or other curl failure gives R-api) with `Authorization: Bearer $GH_TOKEN` on stdin.
 - Caller path: `CALLER_WORKFLOW_REF` minus the `$GITHUB_REPOSITORY/` prefix and the `@<ref>` suffix.
 
 ---
