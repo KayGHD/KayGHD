@@ -17,14 +17,20 @@ teardown_case() {
   teardown_sandbox
 }
 
-# routed_sandbox: a sandbox whose fake curl serves one fixture route per entry of ROUTES.
+# routed_api: points the fake curl at an empty route table under $SANDBOX/api, with an empty
+# header log.
+routed_api() {
+  export FAKE_API_DIR="$SANDBOX/api" FAKE_CURL_HEADERS="$SANDBOX/headers.log"
+  mkdir -p "$FAKE_API_DIR"
+  : >"$FAKE_API_DIR/routes"
+  : >"$FAKE_CURL_HEADERS"
+}
+
+# routed_sandbox: a sandbox whose fake curl serves the fixtures, with one route to run-pr.json.
 routed_sandbox() {
   setup_sandbox
-  export FAKE_API_DIR="$SANDBOX/api"
-  export FAKE_CURL_HEADERS="$SANDBOX/headers.log"
-  mkdir -p "$FAKE_API_DIR"
+  routed_api
   cp "$FIXTURES"/*.json "$FAKE_API_DIR/"
-  : >"$FAKE_CURL_HEADERS"
   printf '%s\n' "200 /repos/KayGHD/PenStock/actions/runs/49747915600 run-pr.json" \
     >"$FAKE_API_DIR/routes"
 }
@@ -296,10 +302,7 @@ push_case() {
   REC=$(record_name)
   LIST="/repos/KayGHD/PenStock/actions/artifacts?name=$REC&per_page=100"
   export GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/master
-  export FAKE_API_DIR="$SANDBOX/api" FAKE_CURL_HEADERS="$SANDBOX/headers.log"
-  mkdir -p "$FAKE_API_DIR"
-  : >"$FAKE_API_DIR/routes"
-  : >"$FAKE_CURL_HEADERS"
+  routed_api
   : >"$CALLS_LOG"
 }
 

@@ -209,7 +209,7 @@ PER_JOB_ENV = {FIND: ("TESTED_JOB",), RECORD: ("TESTED_JOB", "REPORTS_ID")}
 
 def new_steps(job):
     """The job's skip-if-tested steps by name, the full step mapping each."""
-    return {s["name"]: s for s in job.get("steps") or [] if s.get("name") in NEW_STEPS}
+    return shared_steps(job, NEW_STEPS, drop=())
 
 
 def common(step):

@@ -60,6 +60,17 @@ no_match() {
   out reason-detail "$2"
 }
 
+# key_fail REASON DETAIL: the outputs of a lookup whose key could not be computed.
+key_fail() {
+  out record-name ""
+  no_match "$1" "$2"
+}
+
+# on_default_push: true on a push to the default branch, the only event that may skip.
+on_default_push() {
+  [[ "${GITHUB_EVENT_NAME:-}" == push && "${GITHUB_REF:-}" == "refs/heads/${DEFAULT_BRANCH:-}" ]]
+}
+
 # missing_tool: prints the first of the required tools that is not on PATH.
 missing_tool() {
   local tool
@@ -206,18 +217,15 @@ lookup() {
 find_record() {
   local tool name dir
   if tool=$(missing_tool); then
-    out record-name ""
-    no_match R-tool "$tool"
+    key_fail R-tool "$tool"
     return 0
   fi
   if ! preimage; then
-    out record-name ""
-    no_match R-key "$PREIMAGE_ERROR"
+    key_fail R-key "$PREIMAGE_ERROR"
     return 0
   fi
   name=$(record_name_of "$PREIMAGE") || {
-    out record-name ""
-    no_match R-tool sha256sum
+    key_fail R-tool sha256sum
     return 0
   }
   dir="$RUNNER_TEMP/$SCRATCH_NAME"
@@ -225,7 +233,7 @@ find_record() {
   printf '%s' "$PREIMAGE" >"$dir/preimage.json"
   out record-name "$name"
 
-  if [[ "${GITHUB_EVENT_NAME:-}" != push || "${GITHUB_REF:-}" != "refs/heads/${DEFAULT_BRANCH:-}" ]]; then
+  if ! on_default_push; then
     echo "skip-if-tested: not a push to the default branch, no lookup."
     out match false
     out scope off-default
@@ -262,10 +270,9 @@ reason_text() {
   esac
 }
 
-# full_run CODE DETAIL: the decision to run in full, with its summary.
+# full_run CODE DETAIL: the summary of a full run; judge has already set SKIP=false and an empty
+# REPORTS_DIR.
 full_run() {
-  SKIP=false
-  REPORTS_DIR=""
   SUMMARY="### Ran in full: $(reason_text "$1" "$2")"
 }
 
@@ -300,7 +307,7 @@ judge() {
   SKIP=false
   REPORTS_DIR=""
   SUMMARY=""
-  if [[ "${GITHUB_EVENT_NAME:-}" != push || "${GITHUB_REF:-}" != "refs/heads/${DEFAULT_BRANCH:-}" ]]; then
+  if ! on_default_push; then
     echo "skip-if-tested: not a push to the default branch, full run."
     return 0
   fi
