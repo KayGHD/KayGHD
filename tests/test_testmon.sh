@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # testmon.sh: `plan` picks record / select / full for the event and builds the cache prefix
-# and key. Pull-request cases run against a real git repo whose HEAD is a two-parent merge.
+# and key; `decide` turns the plan and the restored record into the pytest arguments.
+# Pull-request cases run against a real git repo whose HEAD is a two-parent merge.
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -243,6 +244,99 @@ mk_pr_repo add_file tests/fixtures/ä.json
 run_plan 'DATA_PATHS=tests/fixtures/*'
 assert_eq full "$(out mode)" "P12 mode"
 assert_eq "tests/fixtures/ä.json matches testmon data path tests/fixtures/*" "$(out reason)" "P12 reason"
+teardown_sandbox
+
+# run_decide VAR=VAL...: runs `testmon.sh decide` in the workspace with a fresh record
+# (select mode defaults), today 20261216 and coverage on. Each VAR=VAL overrides a default.
+run_decide() {
+  run_capture env FAKE_TODAY=20261216 PREFIX=kayghd-testmon-v1-Linux-X64-0123456789abcdef- \
+    COVERAGE=true "$@" bash "$SCRIPT" decide
+}
+
+# assert_decision ID SELECTED SELECTION ARGS SUMMARY: the outputs and the summary line.
+assert_decision() {
+  assert_eq 0 "$RC" "$1 exit"
+  assert_eq "$2" "$(out selected)" "$1 selected"
+  assert_eq "$3" "$(out selection)" "$1 selection"
+  assert_eq "$4" "$(out pytest-args)" "$1 pytest-args"
+  assert_eq "$5" "$(<"$GITHUB_STEP_SUMMARY")" "$1 summary"
+}
+
+DPFX=kayghd-testmon-v1-Linux-X64-0123456789abcdef-
+
+# D1 a recording run runs everything and records
+setup_sandbox
+run_decide MODE=record
+assert_decision D1 false full --testmon-noselect "testmon: recording run, whole suite"
+teardown_sandbox
+
+# D2 a full run carries the plan's reason
+setup_sandbox
+run_decide MODE=full 'REASON=push runs the whole suite'
+assert_decision D2 false full "" "testmon: whole suite — push runs the whole suite"
+teardown_sandbox
+
+# D3 select without a restored record
+setup_sandbox
+run_decide MODE=select MATCHED=
+assert_decision D3 false full "" "testmon: whole suite — no recorded data for these inputs"
+teardown_sandbox
+
+# D4 a record at the age limit selects, coverage floor off
+setup_sandbox
+touch .testmondata
+run_decide MODE=select "MATCHED=${DPFX}20261208-1-1"
+assert_decision D4 true partial "--testmon-forceselect --cov-fail-under=0" \
+  "testmon: selected run, record from 20261208 (8 days old); coverage floor not enforced"
+teardown_sandbox
+
+# D5 one day past the limit runs everything
+setup_sandbox
+touch .testmondata
+run_decide MODE=select "MATCHED=${DPFX}20261207-1-1"
+assert_decision D5 false full "" "testmon: whole suite — record from 20261207 is 9 days old (limit 8)"
+teardown_sandbox
+
+# D6 without coverage the floor option is not passed
+setup_sandbox
+touch .testmondata
+run_decide MODE=select COVERAGE=false "MATCHED=${DPFX}20261208-1-1"
+assert_decision D6 true partial --testmon-forceselect \
+  "testmon: selected run, record from 20261208 (8 days old); coverage floor not enforced"
+teardown_sandbox
+
+# D7 a key that is not prefix + date
+setup_sandbox
+touch .testmondata
+run_decide MODE=select "MATCHED=${DPFX}notadate-1-1"
+assert_decision D7 false full "" "testmon: whole suite — unreadable record key ${DPFX}notadate-1-1"
+teardown_sandbox
+
+# D7b a key of another prefix, and an impossible date
+setup_sandbox
+touch .testmondata
+run_decide MODE=select MATCHED=other-prefix-20261208-1-1
+assert_decision D7b false full "" "testmon: whole suite — unreadable record key other-prefix-20261208-1-1"
+run_decide MODE=select "MATCHED=${DPFX}20261399-1-1"
+[[ $(out selected | tail -1) == false ]] || fail "D7b impossible date selected"
+teardown_sandbox
+
+# D8 the restored record has no database
+setup_sandbox
+run_decide MODE=select "MATCHED=${DPFX}20261208-1-1"
+assert_decision D8 false full "" "testmon: whole suite — restored record has no .testmondata"
+teardown_sandbox
+
+# D9 no plan
+setup_sandbox
+run_decide MODE=
+assert_decision D9 false full "" "testmon: whole suite — no plan"
+teardown_sandbox
+
+# D9b an unknown mode is no plan either
+setup_sandbox
+run_decide MODE=bogus
+assert_decision D9b false full "" "testmon: whole suite — no plan"
 teardown_sandbox
 
 # U1 an unknown subcommand is refused with the usage line

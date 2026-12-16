@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Decides how a python-test.yml run uses pytest-testmon.
 #
-#   testmon.sh plan
+#   testmon.sh <plan|decide>
 #
 # plan: from TESTMON, DATA_PATHS, INPUTS_JSON and the runner's GITHUB_EVENT_NAME, GITHUB_SHA,
 # GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, RUNNER_OS and RUNNER_ARCH, appends `mode`
@@ -12,6 +12,11 @@
 # TESTMON=true and a job venv without pytest-testmon. Run from the workspace root.
 set -euo pipefail
 
+# A restored record older than this many days is not selected from.
+MAX_AGE_DAYS=8
+# The `selection` output values.
+SELECTION_FULL=full
+SELECTION_PARTIAL=partial
 # Cache-key format version: bump it when the recorded data stops being comparable.
 FORMAT=v1
 # Changes testmon cannot see (test configuration, collection-time hooks) or that make it
@@ -120,7 +125,65 @@ plan() {
     "$mode" "$(one_line "$reason")" "$prefix" "$key" >>"$GITHUB_OUTPUT"
 }
 
+# emit SELECTED SELECTION ARGS SUMMARY: the decide outputs in one append, then the summary line.
+emit() {
+  printf 'selected=%s\nselection=%s\npytest-args=%s\n' "$1" "$2" "$3" >>"$GITHUB_OUTPUT"
+  echo "$4" >>"$GITHUB_STEP_SUMMARY"
+}
+
+# whole_suite WHY: the decide outcome for a run of every test with no testmon argument.
+whole_suite() {
+  emit false "$SELECTION_FULL" "" "testmon: whole suite — $1"
+}
+
+decide() {
+  local mode=${MODE:-} prefix=${PREFIX:-} matched=${MATCHED:-}
+  local rest day then_s today_s age args
+  case $mode in
+    record)
+      emit false "$SELECTION_FULL" --testmon-noselect "testmon: recording run, whole suite"
+      return
+      ;;
+    full)
+      whole_suite "${REASON:-}"
+      return
+      ;;
+    select) ;;
+    *)
+      whole_suite "no plan"
+      return
+      ;;
+  esac
+
+  if [[ -z $matched ]]; then
+    whole_suite "no recorded data for these inputs"
+    return
+  fi
+  rest=${matched#"$prefix"}
+  day=${rest:0:8}
+  if [[ $matched != "$prefix"* || ! $day =~ ^[0-9]{8}$ || ${rest:8:1} != - ]] ||
+    ! then_s=$(date -u -d "$day" +%s 2>/dev/null); then
+    whole_suite "unreadable record key $matched"
+    return
+  fi
+  today_s=$(date -u -d "$(date -u +%Y%m%d)" +%s)
+  age=$(((today_s - then_s) / 86400))
+  if ((age > MAX_AGE_DAYS)); then
+    whole_suite "record from $day is $age days old (limit $MAX_AGE_DAYS)"
+    return
+  fi
+  if [[ ! -e .testmondata ]]; then
+    whole_suite "restored record has no .testmondata"
+    return
+  fi
+  args=--testmon-forceselect
+  [[ ${COVERAGE:-} == true ]] && args+=" --cov-fail-under=0"
+  emit true "$SELECTION_PARTIAL" "$args" \
+    "testmon: selected run, record from $day ($age days old); coverage floor not enforced"
+}
+
 case ${1:-} in
   plan) plan ;;
+  decide) decide ;;
   *) die "usage: testmon.sh <plan|decide>" ;;
 esac

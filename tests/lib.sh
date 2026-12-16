@@ -21,11 +21,13 @@ setup_sandbox() {
   export GITHUB_ENV="$SANDBOX/github-env"
   export GITHUB_PATH="$SANDBOX/github-path"
   export GITHUB_OUTPUT="$SANDBOX/github-output"
+  export GITHUB_STEP_SUMMARY="$SANDBOX/step-summary"
   export RUNNER_TEMP="$SANDBOX/runner-temp"
   : >"$CALLS_LOG"
   : >"$GITHUB_ENV"
   : >"$GITHUB_PATH"
   : >"$GITHUB_OUTPUT"
+  : >"$GITHUB_STEP_SUMMARY"
   export PATH="$TESTS_DIR/fakebin:$ORIG_PATH"
   # a fresh sandbox scripts no fake: clear every FAKE_* left by a previous case
   unset "${!FAKE_@}"
