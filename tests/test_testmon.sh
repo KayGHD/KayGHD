@@ -12,18 +12,23 @@ SCRIPT="$REPO_DIR/.github/scripts/testmon.sh"
 LCC="$REPO_DIR/.github/scripts/line-coverage-config.py"
 PREFIX_RE='^kayghd-testmon-v1-Linux-X64-[0-9a-f]{16}-$'
 
-# mk_venv_stub: .venv/bin/python in cwd that never runs a real interpreter. It prints
-# `testmon: <sandbox>/testmon/__init__.py` and exits 0; with FAKE_NO_TESTMON=1 it prints a
-# ModuleNotFoundError line and exits 1.
+# mk_venv_stub: .venv/bin/python in cwd. For the import check (`-c` and the module `testmon`
+# last) it prints `testmon: <sandbox>/testmon/__init__.py` and exits 0; with FAKE_NO_TESTMON=1
+# it prints a ModuleNotFoundError line and exits 1. Every other call runs the host python3.
 mk_venv_stub() {
   mkdir -p .venv/bin
   cat >.venv/bin/python <<STUB
 #!/bin/sh
-if [ "\${FAKE_NO_TESTMON:-}" = 1 ]; then
-  echo "ModuleNotFoundError: No module named 'testmon'"
-  exit 1
+for last; do :; done
+if [ "\${1:-}" = -c ] && [ "\$last" = testmon ]; then
+  if [ "\${FAKE_NO_TESTMON:-}" = 1 ]; then
+    echo "ModuleNotFoundError: No module named 'testmon'"
+    exit 1
+  fi
+  echo "testmon: $SANDBOX/testmon/__init__.py"
+  exit 0
 fi
-echo "testmon: $SANDBOX/testmon/__init__.py"
+exec python3 "\$@"
 STUB
   chmod +x .venv/bin/python
 }
@@ -267,90 +272,198 @@ run_decide() {
     COVERAGE=true "$@" bash "$SCRIPT" decide
 }
 
-# assert_decision ID SELECTED SELECTION ARGS SUMMARY: the outputs and the summary line.
+# assert_decision ID SELECTED SELECTION LINECOV ARGS SUMMARY: the outputs and the summary line.
 assert_decision() {
   assert_eq 0 "$RC" "$1 exit"
   assert_eq "$2" "$(out selected)" "$1 selected"
   assert_eq "$3" "$(out selection)" "$1 selection"
-  assert_eq "$4" "$(out pytest-args)" "$1 pytest-args"
-  assert_eq "$5" "$(<"$GITHUB_STEP_SUMMARY")" "$1 summary"
+  assert_eq "$4" "$(out line-coverage)" "$1 line-coverage"
+  assert_eq "$5" "$(out pytest-args)" "$1 pytest-args"
+  assert_eq "$6" "$(<"$GITHUB_STEP_SUMMARY")" "$1 summary"
+}
+
+# decide_ws [CMD...]: a workspace with the job venv stub, a coverage pyproject and CMD run in it.
+decide_ws() {
+  mk_venv_stub
+  printf '[tool.coverage.run]\nsource = ["pkg"]\nbranch = true\n' >pyproject.toml
+  "$@"
+}
+
+# assert_derived ID: the derived config parses to the pyproject's table with branch off.
+assert_derived() {
+  assert_eq '{"tool": {"coverage": {"run": {"source": ["pkg"], "branch": false}}}}' \
+    "$(python3 -c 'import json,sys,tomllib; print(json.dumps(tomllib.load(open(sys.argv[1],"rb"))))' \
+      "$RUNNER_TEMP/kayghd-testmon/coverage.toml")" "$1 derived config"
 }
 
 DPFX=kayghd-testmon-v1-Linux-X64-0123456789abcdef-
+LC_NOTE='line coverage only, coverage floor not enforced'
 
-# D1 a recording run runs everything and records
+# cfg_args: the expected coverage arguments for the current sandbox's RUNNER_TEMP.
+cfg_args() {
+  echo "--cov-config=$RUNNER_TEMP/kayghd-testmon/coverage.toml --cov-fail-under=0"
+}
+
+# D1 a recording run runs everything and records, with the line-only config
 setup_sandbox
+decide_ws
 run_decide MODE=record
-assert_decision D1 false full --testmon-noselect "testmon: recording run, whole suite"
+assert_decision D1 false full true "--testmon-noselect $(cfg_args)" \
+  "testmon: recording run, whole suite; $LC_NOTE"
+assert_derived D1
+teardown_sandbox
+
+# D1b without coverage nothing is derived
+setup_sandbox
+decide_ws
+run_decide MODE=record COVERAGE=false
+assert_decision D1b false full false --testmon-noselect "testmon: recording run, whole suite"
+[[ ! -e $RUNNER_TEMP/kayghd-testmon ]] || fail "D1b derived a config"
+teardown_sandbox
+
+# D1c a record run whose config cannot be derived fails loud
+setup_sandbox
+decide_ws
+touch .coveragerc
+run_decide MODE=record
+assert_eq 1 "$RC" "D1c exit"
+assert_contains "$OUT" "::error::testmon: cannot derive a line-only coverage config:" "D1c error"
+assert_contains "$OUT" ".coveragerc" "D1c names the file"
+assert_eq "" "$(<"$GITHUB_OUTPUT")" "D1c output"
+teardown_sandbox
+
+# D1d a RUNNER_TEMP with whitespace cannot carry --cov-config as one word
+setup_sandbox
+decide_ws
+mkdir "$SANDBOX/run ner"
+run_decide MODE=record "RUNNER_TEMP=$SANDBOX/run ner"
+assert_eq 1 "$RC" "D1d exit"
+assert_contains "$OUT" "::error::testmon: cannot derive a line-only coverage config:" "D1d error"
+assert_contains "$OUT" "whitespace" "D1d names whitespace"
+assert_eq "" "$(<"$GITHUB_OUTPUT")" "D1d output"
 teardown_sandbox
 
 # D2 a full run carries the plan's reason
 setup_sandbox
+decide_ws
 run_decide MODE=full 'REASON=push runs the whole suite'
-assert_decision D2 false full "" "testmon: whole suite — push runs the whole suite"
+assert_decision D2 false full false "" "testmon: whole suite — push runs the whole suite"
 teardown_sandbox
 
 # D3 select without a restored record
 setup_sandbox
+decide_ws
 run_decide MODE=select MATCHED=
-assert_decision D3 false full "" "testmon: whole suite — no recorded data for these inputs"
+assert_decision D3 false full false "" "testmon: whole suite — no recorded data for these inputs"
 teardown_sandbox
 
-# D4 a record at the age limit selects, coverage floor off
+# D4 a record at the age limit selects, line-only coverage, floor off
 setup_sandbox
-touch .testmondata
+decide_ws touch .testmondata
 run_decide MODE=select "MATCHED=${DPFX}20261208-1-1"
-assert_decision D4 true partial "--testmon-forceselect --cov-fail-under=0" \
-  "testmon: selected run, record from 20261208 (8 days old); coverage floor not enforced"
+assert_decision D4 true partial true "--testmon-forceselect $(cfg_args)" \
+  "testmon: selected run, record from 20261208 (8 days old); $LC_NOTE"
+assert_derived D4
 teardown_sandbox
 
 # D5 one day past the limit runs everything
 setup_sandbox
-touch .testmondata
+decide_ws touch .testmondata
 run_decide MODE=select "MATCHED=${DPFX}20261207-1-1"
-assert_decision D5 false full "" "testmon: whole suite — record from 20261207 is 9 days old (limit 8)"
+assert_decision D5 false full false "" \
+  "testmon: whole suite — record from 20261207 is 9 days old (limit 8)"
 teardown_sandbox
 
-# D6 without coverage the floor option is not passed
+# D6 without coverage no coverage argument is passed and nothing is derived
 setup_sandbox
-touch .testmondata
+decide_ws touch .testmondata
 run_decide MODE=select COVERAGE=false "MATCHED=${DPFX}20261208-1-1"
-assert_decision D6 true partial --testmon-forceselect \
-  "testmon: selected run, record from 20261208 (8 days old); coverage floor not enforced"
+assert_decision D6 true partial false --testmon-forceselect \
+  "testmon: selected run, record from 20261208 (8 days old)"
+[[ ! -e $RUNNER_TEMP/kayghd-testmon ]] || fail "D6 derived a config"
+teardown_sandbox
+
+# D6b a select run whose config cannot be derived runs the whole suite
+setup_sandbox
+decide_ws touch .testmondata
+printf '[coverage:run]\nbranch = True\n' >setup.cfg
+run_decide MODE=select "MATCHED=${DPFX}20261208-1-1"
+assert_eq 0 "$RC" "D6b exit"
+assert_eq false "$(out selected)" "D6b selected"
+assert_eq full "$(out selection)" "D6b selection"
+assert_eq false "$(out line-coverage)" "D6b line-coverage"
+assert_eq "" "$(out pytest-args)" "D6b pytest-args"
+assert_contains "$(<"$GITHUB_STEP_SUMMARY")" \
+  "testmon: whole suite — cannot derive a line-only coverage config: " "D6b summary"
+assert_contains "$(<"$GITHUB_STEP_SUMMARY")" setup.cfg "D6b names the file"
+teardown_sandbox
+
+# D6c a select run with whitespace in RUNNER_TEMP runs the whole suite
+setup_sandbox
+decide_ws touch .testmondata
+mkdir "$SANDBOX/run ner"
+run_decide MODE=select "RUNNER_TEMP=$SANDBOX/run ner" "MATCHED=${DPFX}20261208-1-1"
+assert_eq 0 "$RC" "D6c exit"
+assert_eq false "$(out selected)" "D6c selected"
+assert_eq false "$(out line-coverage)" "D6c line-coverage"
+assert_eq "" "$(out pytest-args)" "D6c pytest-args"
+assert_contains "$(<"$GITHUB_STEP_SUMMARY")" \
+  "testmon: whole suite — cannot derive a line-only coverage config: " "D6c summary"
+assert_contains "$(<"$GITHUB_STEP_SUMMARY")" whitespace "D6c names whitespace"
+teardown_sandbox
+
+# D6d a malformed pyproject.toml falls back to one summary line and one output append
+setup_sandbox
+decide_ws touch .testmondata
+printf '[tool.coverage.run\nsource = \n' >pyproject.toml
+run_decide MODE=select "MATCHED=${DPFX}20261208-1-1"
+assert_eq 0 "$RC" "D6d exit"
+assert_eq false "$(out selected)" "D6d selected"
+assert_eq full "$(out selection)" "D6d selection"
+assert_eq 1 "$(wc -l <"$GITHUB_STEP_SUMMARY")" "D6d summary lines"
+assert_eq 4 "$(wc -l <"$GITHUB_OUTPUT")" "D6d output lines"
+assert_contains "$(<"$GITHUB_STEP_SUMMARY")" \
+  "testmon: whole suite — cannot derive a line-only coverage config: " "D6d summary"
 teardown_sandbox
 
 # D7 a key that is not prefix + date
 setup_sandbox
-touch .testmondata
+decide_ws touch .testmondata
 run_decide MODE=select "MATCHED=${DPFX}notadate-1-1"
-assert_decision D7 false full "" "testmon: whole suite — unreadable record key ${DPFX}notadate-1-1"
+assert_decision D7 false full false "" \
+  "testmon: whole suite — unreadable record key ${DPFX}notadate-1-1"
 teardown_sandbox
 
 # D7b a key of another prefix, and an impossible date
 setup_sandbox
-touch .testmondata
+decide_ws touch .testmondata
 run_decide MODE=select MATCHED=other-prefix-20261208-1-1
-assert_decision D7b false full "" "testmon: whole suite — unreadable record key other-prefix-20261208-1-1"
+assert_decision D7b false full false "" \
+  "testmon: whole suite — unreadable record key other-prefix-20261208-1-1"
 run_decide MODE=select "MATCHED=${DPFX}20261399-1-1"
 [[ $(out selected | tail -1) == false ]] || fail "D7b impossible date selected"
 teardown_sandbox
 
 # D8 the restored record has no database
 setup_sandbox
+decide_ws
 run_decide MODE=select "MATCHED=${DPFX}20261208-1-1"
-assert_decision D8 false full "" "testmon: whole suite — restored record has no .testmondata"
+assert_decision D8 false full false "" \
+  "testmon: whole suite — restored record has no .testmondata"
 teardown_sandbox
 
 # D9 no plan
 setup_sandbox
+decide_ws
 run_decide MODE=
-assert_decision D9 false full "" "testmon: whole suite — no plan"
+assert_decision D9 false full false "" "testmon: whole suite — no plan"
 teardown_sandbox
 
 # D9b an unknown mode is no plan either
 setup_sandbox
+decide_ws
 run_decide MODE=bogus
-assert_decision D9b false full "" "testmon: whole suite — no plan"
+assert_decision D9b false full false "" "testmon: whole suite — no plan"
 teardown_sandbox
 
 # U1 an unknown subcommand is refused with the usage line
@@ -387,9 +500,9 @@ teardown_sandbox
 
 # S2 selection arguments land before the caller's, as separate words
 setup_sandbox
-run_pytest_step "--testmon-forceselect --cov-fail-under=0"
+run_pytest_step "--testmon-forceselect --cov-config=/tmp/rt/kayghd-testmon/coverage.toml --cov-fail-under=0"
 assert_eq 0 "$RC" "S2 exit"
-assert_eq '[--testmon-forceselect][--cov-fail-under=0][-m][not slow][-rA]' \
+assert_eq '[--testmon-forceselect][--cov-config=/tmp/rt/kayghd-testmon/coverage.toml][--cov-fail-under=0][-m][not slow][-rA]' \
   "$(cat "$SANDBOX/pytest-args.log")" "S2 pytest argv"
 teardown_sandbox
 

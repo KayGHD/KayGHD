@@ -11,13 +11,16 @@
 # cannot be listed; every other event runs the whole suite. Refuses DATA_PATHS without
 # TESTMON=true and a job venv without pytest-testmon. Run from the workspace root.
 #
-# decide: from MODE, REASON, PREFIX, MATCHED (the restored cache key, empty when none) and
-# COVERAGE, appends `selected` (true only for a selected run), `selection` (full | partial) and
-# `pytest-args` to $GITHUB_OUTPUT in one write, then one summary line to $GITHUB_STEP_SUMMARY.
-# A record run passes --testmon-noselect; a select run passes --testmon-forceselect (plus
-# --cov-fail-under=0 when COVERAGE=true) only when MATCHED is a record of PREFIX at most
-# MAX_AGE_DAYS old and .testmondata exists; every other case runs the whole suite with no
-# testmon argument. It never fails the job: every row exits 0.
+# decide: from MODE, REASON, PREFIX, MATCHED (the restored cache key, empty when none), COVERAGE
+# and RUNNER_TEMP, appends `selected` (true only for a selected run), `selection` (full | partial),
+# `line-coverage` (true | false) and `pytest-args` to $GITHUB_OUTPUT in one write, then one summary
+# line to $GITHUB_STEP_SUMMARY. A record run passes --testmon-noselect; a select run passes
+# --testmon-forceselect only when MATCHED is a record of PREFIX at most MAX_AGE_DAYS old and
+# .testmondata exists; every other case runs the whole suite with no testmon argument. With
+# COVERAGE=true a record or select run also passes --cov-config (a line-only copy of the
+# pyproject coverage settings, derived into $RUNNER_TEMP) and --cov-fail-under=0, and
+# line-coverage is true. Only a record run whose line-only config cannot be derived exits
+# non-zero; every other case exits 0, a select run that cannot derive it runs the whole suite.
 set -euo pipefail
 
 # A restored record older than this many days is not selected from.
@@ -133,23 +136,49 @@ plan() {
     "$mode" "$(one_line "$reason")" "$prefix" "$key" >>"$GITHUB_OUTPUT"
 }
 
-# emit SELECTED SELECTION ARGS SUMMARY: the decide outputs in one append, then the summary line.
+# emit SELECTED SELECTION LINE_COVERAGE ARGS SUMMARY: the decide outputs in one append, then the
+# summary line.
 emit() {
-  printf 'selected=%s\nselection=%s\npytest-args=%s\n' "$1" "$2" "$3" >>"$GITHUB_OUTPUT"
-  echo "$4" >>"$GITHUB_STEP_SUMMARY"
+  printf 'selected=%s\nselection=%s\nline-coverage=%s\npytest-args=%s\n' \
+    "$1" "$2" "$3" "$4" >>"$GITHUB_OUTPUT"
+  echo "$5" >>"$GITHUB_STEP_SUMMARY"
 }
 
 # whole_suite WHY: the decide outcome for a run of every test with no testmon argument.
 whole_suite() {
-  emit false "$SELECTION_FULL" "" "testmon: whole suite — $1"
+  emit false "$SELECTION_FULL" false "" "testmon: whole suite — $1"
+}
+
+# derive_config: writes the line-only coverage config under $RUNNER_TEMP; on failure prints one
+# line saying why and returns 1.
+derive_config() {
+  local err
+  if [[ ${RUNNER_TEMP:-} == *[[:space:]]* ]]; then
+    echo "\$RUNNER_TEMP contains whitespace"
+    return 1
+  fi
+  if ! err=$(.venv/bin/python "$(dirname "$0")/line-coverage-config.py" pyproject.toml \
+    "$RUNNER_TEMP/kayghd-testmon/coverage.toml" 2>&1 >/dev/null); then
+    one_line "$err"
+    return 1
+  fi
 }
 
 decide() {
   local mode=${MODE:-} prefix=${PREFIX:-} matched=${MATCHED:-}
-  local rest day then_s today_s age args
+  local rest day then_s today_s age why linecov=false cfg_args="" note=""
+  if [[ ${COVERAGE:-} == true ]]; then
+    linecov=true
+    cfg_args=" --cov-config=${RUNNER_TEMP:-}/kayghd-testmon/coverage.toml --cov-fail-under=0"
+    note="; line coverage only, coverage floor not enforced"
+  fi
   case $mode in
     record)
-      emit false "$SELECTION_FULL" --testmon-noselect "testmon: recording run, whole suite"
+      if [[ $linecov == true ]] && ! why=$(derive_config); then
+        die "testmon: cannot derive a line-only coverage config: $why"
+      fi
+      emit false "$SELECTION_FULL" "$linecov" "--testmon-noselect$cfg_args" \
+        "testmon: recording run, whole suite$note"
       return
       ;;
     full)
@@ -184,10 +213,12 @@ decide() {
     whole_suite "restored record has no .testmondata"
     return
   fi
-  args=--testmon-forceselect
-  [[ ${COVERAGE:-} == true ]] && args+=" --cov-fail-under=0"
-  emit true "$SELECTION_PARTIAL" "$args" \
-    "testmon: selected run, record from $day ($age days old); coverage floor not enforced"
+  if [[ $linecov == true ]] && ! why=$(derive_config); then
+    whole_suite "cannot derive a line-only coverage config: $why"
+    return
+  fi
+  emit true "$SELECTION_PARTIAL" "$linecov" "--testmon-forceselect$cfg_args" \
+    "testmon: selected run, record from $day ($age days old)$note"
 }
 
 case ${1:-} in
