@@ -515,6 +515,7 @@ run_lcc() {
 # tool.coverage with run.branch false.
 assert_roundtrip() {
   python3 - "$SANDBOX/ws/pyproject.toml" "$SANDBOX/out/coverage.toml" <<'PY' ||
+import json
 import sys
 import tomllib
 
@@ -523,7 +524,8 @@ with open(sys.argv[1], "rb") as f:
 want.setdefault("run", {})["branch"] = False
 with open(sys.argv[2], "rb") as f:
     got = tomllib.load(f)
-sys.exit(got != {"tool": {"coverage": want}})
+canon = lambda v: json.dumps(v, sort_keys=True)
+sys.exit(canon(got) != canon({"tool": {"coverage": want}}))
 PY
     fail "$1 does not round-trip"
 }
@@ -707,6 +709,87 @@ setup_sandbox
 run_capture python3 "$LCC" pyproject.toml
 assert_eq 1 "$RC" "C14 exit"
 assert_eq "usage: line-coverage-config.py <pyproject.toml> <out.toml>" "$OUT" "C14 usage"
+teardown_sandbox
+
+# run_mutant OLD NEW: runs a copy of line-coverage-config.py with OLD replaced by NEW (a
+# deliberately broken emitter) on ws/pyproject.toml; fails when OLD is not in the script.
+run_mutant() {
+  python3 - "$LCC" "$SANDBOX/mutant.py" "$1" "$2" <<'PY' || fail "mutant: [$1] not in script"
+import sys
+
+src, dest, old, new = sys.argv[1:5]
+text = open(src).read()
+if old not in text:
+    sys.exit(1)
+open(dest, "w").write(text.replace(old, new))
+PY
+  run_capture python3 "$SANDBOX/mutant.py" pyproject.toml "$SANDBOX/out/coverage.toml"
+}
+
+# C15 a .coveragerc beside pyproject is refused
+setup_sandbox
+printf '[tool.coverage.run]\nbranch = true\n' >pyproject.toml
+: >.coveragerc
+run_lcc
+assert_eq 1 "$RC" "C15 exit"
+assert_eq ".coveragerc exists" "$OUT" "C15 stderr"
+[[ ! -e $SANDBOX/out/coverage.toml ]] || fail "C15 out file written"
+teardown_sandbox
+
+# C16 a setup.cfg [coverage:run] section is refused
+setup_sandbox
+printf '[tool.coverage.run]\nbranch = true\n' >pyproject.toml
+printf '[coverage:run]\nbranch = True\n' >setup.cfg
+run_lcc
+assert_eq 1 "$RC" "C16 exit"
+assert_eq "setup.cfg has a [coverage:run] section" "$OUT" "C16 stderr"
+[[ ! -e $SANDBOX/out/coverage.toml ]] || fail "C16 out file written"
+teardown_sandbox
+
+# C17 an unreadable tox.ini and an unreadable setup.cfg are refused by name
+for f in tox.ini setup.cfg; do
+  setup_sandbox
+  printf '[tool.coverage.run]\nbranch = true\n' >pyproject.toml
+  printf 'no section header\n' >"$f"
+  run_lcc
+  assert_eq 1 "$RC" "C17 $f exit"
+  assert_contains "$OUT" "cannot read $f" "C17 $f stderr"
+  assert_eq 1 "$(wc -l <<<"$OUT")" "C17 $f line count"
+  [[ ! -e $SANDBOX/out/coverage.toml ]] || fail "C17 $f out file written"
+  teardown_sandbox
+done
+
+# C18 the round-trip compare is type-strict: a bool emitted as 1 is refused
+setup_sandbox
+printf '[tool.coverage.report]\nskip_covered = true\n' >pyproject.toml
+run_mutant 'return "true" if value else "false"' 'return "1" if value else "0"'
+assert_eq 1 "$RC" "C18 exit"
+assert_eq "derived config does not round-trip" "$OUT" "C18 stderr"
+teardown_sandbox
+
+# C19 an int emitted as a float is refused
+setup_sandbox
+printf '[tool.coverage.report]\nprecision = 2\n' >pyproject.toml
+run_mutant 'return repr(value)' 'return repr(float(value))'
+assert_eq 1 "$RC" "C19 exit"
+assert_eq "derived config does not round-trip" "$OUT" "C19 stderr"
+teardown_sandbox
+
+# C20 text that does not parse back is one refusal line, not a traceback
+setup_sandbox
+printf '[tool.coverage.report]\nx = "a\\u007fb"\n' >pyproject.toml
+run_mutant '.replace("\x7f", "\\u007f")' ''
+assert_eq 1 "$RC" "C20 exit"
+assert_eq "derived config does not round-trip" "$OUT" "C20 stderr"
+teardown_sandbox
+
+# C21 a non-table `tool` is one refusal line
+setup_sandbox
+printf 'tool = 1\n' >pyproject.toml
+run_lcc
+assert_eq 1 "$RC" "C21 exit"
+assert_eq "tool is not a table" "$OUT" "C21 stderr"
+[[ ! -e $SANDBOX/out/coverage.toml ]] || fail "C21 out file written"
 teardown_sandbox
 
 finish

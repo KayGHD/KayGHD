@@ -42,7 +42,7 @@ def check_sources(directory: Path) -> None:
         try:
             parser.read(path, encoding="utf-8")
         except (OSError, UnicodeDecodeError, configparser.Error) as exc:
-            raise Refusal(f"cannot read {name}: {exc}") from exc
+            raise Refusal(f"cannot read {name}: {' '.join(str(exc).split())}") from exc
         for section in parser.sections():
             if section.startswith("coverage:"):
                 raise Refusal(f"{name} has a [{section}] section")
@@ -55,7 +55,10 @@ def load_coverage_table(pyproject: Path) -> dict:
             data = tomllib.load(handle)
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise Refusal(f"cannot read {pyproject.name}: {exc}") from exc
-    table = data.get("tool", {}).get("coverage", {})
+    tool = data.get("tool", {})
+    if not isinstance(tool, dict):
+        raise Refusal("tool is not a table")
+    table = tool.get("coverage", {})
     if not isinstance(table, dict):
         raise Refusal("tool.coverage is not a table")
     return table
@@ -97,6 +100,11 @@ def table_lines(path: list[str], table: dict) -> list[str]:
     return lines
 
 
+def canonical(value: object) -> str:
+    """A type-strict canonical form: true, 1 and 1.0 stay distinct."""
+    return json.dumps(value, sort_keys=True, ensure_ascii=False)
+
+
 def derive(pyproject: Path) -> str:
     """The line-only config text for pyproject, verified by round-trip."""
     check_sources(pyproject.parent)
@@ -106,8 +114,11 @@ def derive(pyproject: Path) -> str:
         raise Refusal("run: unsupported value type " + type(run).__name__)
     table["run"] = {**run, "branch": False}
     text = "\n".join(table_lines([], table)) + "\n"
-    parsed = tomllib.loads(text)
-    if parsed != {"tool": {"coverage": table}}:
+    try:
+        parsed = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise Refusal("derived config does not round-trip") from exc
+    if canonical(parsed) != canonical({"tool": {"coverage": table}}):
         raise Refusal("derived config does not round-trip")
     return text
 
