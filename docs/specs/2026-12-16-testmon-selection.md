@@ -1,7 +1,7 @@
 ---
 Date: 2026-12-16
 Last revised: 2026-12-16 (Q-D line-only coverage; reconcile with merged #20 at 841d844)
-Status: Draft for review (amended for Q-D and the #20 reconcile; was Plan-ready)
+Status: Plan-ready
 Branch: feat/21-testmon-selection
 Roadmap: KayGHD/KayGHD#21 (companion: #20, skip the post-merge run)
 Effort: about 2.5 days, plus about 1.5 days for the Q-D amendment and the #20 reconcile (see §8)
@@ -274,8 +274,9 @@ Appended after `native-module` in `on.workflow_call.inputs`:
         description: >
           Select tests with pytest-testmon. schedule and workflow_dispatch runs run the
           whole suite and record; pull_request runs restore the newest record of at most
-          8 days and run only the affected tests, with the coverage floor off; every other
-          event runs as without testmon. Needs pytest-testmon in the locked dev extra.
+          8 days and run only the affected tests. Both measure line coverage only with the
+          coverage floor off; every other event runs as without testmon. Needs
+          pytest-testmon in the locked dev extra.
         required: false
         type: boolean
         default: false
@@ -476,14 +477,14 @@ Every row not listed with `line-coverage=true` has `line-coverage=false`.
 | Case | `selected` | `selection` | `pytest-args` | Summary line |
 |---|---|---|---|---|
 | `MODE=record`, `COVERAGE=true` | `false` | `full` | `--testmon-noselect <cfg> --cov-fail-under=0`; `line-coverage=true` | `testmon: recording run, whole suite; line coverage only, coverage floor not enforced` |
-| `MODE=record`, `COVERAGE=true`, §4.3a refuses | — | — | — | exit 1 with `::error::testmon: cannot derive a line-only coverage config: <why>` |
+| `MODE=record`, `COVERAGE=true`, §4.3a refuses, or `$RUNNER_TEMP` contains whitespace | — | — | — | exit 1 with `::error::testmon: cannot derive a line-only coverage config: <why>` (`<why>` names the whitespace for the second cause) |
 | `MODE=record`, `COVERAGE=false` | `false` | `full` | `--testmon-noselect` | `testmon: recording run, whole suite` |
 | `MODE=full` | `false` | `full` | (empty) | `testmon: whole suite — <REASON>` |
 | `MODE=select`, `MATCHED` empty | `false` | `full` | (empty) | `testmon: whole suite — no recorded data for these inputs` |
 | `MODE=select`, `MATCHED` not `<PREFIX><8 digits>-…`, or the date does not parse | `false` | `full` | (empty) | `testmon: whole suite — unreadable record key <MATCHED>` |
 | `MODE=select`, age > 8 days | `false` | `full` | (empty) | `testmon: whole suite — record from <date> is <n> days old (limit 8)` |
 | `MODE=select`, `.testmondata` absent after restore | `false` | `full` | (empty) | `testmon: whole suite — restored record has no .testmondata` |
-| `MODE=select`, age ≤ 8 days, `COVERAGE=true`, §4.3a refuses | `false` | `full` | (empty) | `testmon: whole suite — cannot derive a line-only coverage config: <why>` |
+| `MODE=select`, age ≤ 8 days, `COVERAGE=true`, §4.3a refuses, or `$RUNNER_TEMP` contains whitespace | `false` | `full` | (empty) | `testmon: whole suite — cannot derive a line-only coverage config: <why>` |
 | `MODE=select`, age ≤ 8 days, `COVERAGE=true` | `true` | `partial` | `--testmon-forceselect <cfg> --cov-fail-under=0`; `line-coverage=true` | `testmon: selected run, record from <date> (<n> days old); line coverage only, coverage floor not enforced` |
 | `MODE=select`, age ≤ 8 days, `COVERAGE=false` | `true` | `partial` | `--testmon-forceselect` | `testmon: selected run, record from <date> (<n> days old)` |
 | `MODE` empty or unknown (the plan step was skipped or crashed) | `false` | `full` | (empty) | `testmon: whole suite — no plan` |
@@ -529,8 +530,10 @@ What it does (exit 0 and the file written, or exit 1 and one line on stderr nami
    `plugins` and every other key pass through unchanged. Paths stay relative and resolve
    against the workspace, as they do from `pyproject.toml` (§3.8).
 3. Serialise to TOML under `[tool.coverage.<table>]` headers (nested tables as dotted headers),
-   with every key and every string written as a JSON string literal, which is a valid TOML basic
-   string. Booleans are `true`/`false`, integers and floats by `repr`, arrays element by element.
+   with every key and every string written as `json.dumps(value, ensure_ascii=False)`, a JSON
+   string literal that is also a valid TOML basic string: TOML basic strings accept raw
+   non-control Unicode, and `ensure_ascii=False` avoids JSON's `\uXXXX` surrogate pairs for
+   non-BMP characters, which TOML does not accept. Booleans are `true`/`false`, integers and floats by `repr`, arrays element by element.
    Any other value type (a TOML date or time) is refused with its key named.
 4. Verify by round-trip: `tomllib.loads(text)["tool"]["coverage"]` must equal the step-2 table
    exactly. Otherwise refuse (`derived config does not round-trip`). This check, not the
@@ -549,8 +552,9 @@ into INI syntax. stdlib has no TOML writer, but the value types coverage accepts
 (strings, booleans, numbers, arrays, tables) have the trivial encoding of step 3, and step 4
 proves it.
 
-`pytest-args` carries `--cov-config=<path>` as one word: `decide` refuses (select: whole suite;
-record: exit 1) when `$RUNNER_TEMP` contains whitespace, because the pytest step word-splits
+`pytest-args` carries `--cov-config=<path>` as one word: `decide` treats a `$RUNNER_TEMP`
+containing whitespace as one more cause of "cannot derive a line-only coverage config" (the
+same two refusal rows of the decide table: select → whole suite, record → exit 1), because the pytest step word-splits
 `TESTMON_ARGS` (§4.2 step 3). GitHub's runner temp paths have none.
 
 ### 4.4 Backstop (C2) and the age limit
@@ -565,7 +569,8 @@ The backstop is enforced by construction, not by API look-ups:
 - So a repo whose schedule is missing, red or disabled stops selecting within 8 days and runs
   every PR in full. That is the safe failure. An entry also disappears after 7 days without a
   restore (§3.5 eviction). That too is a full run.
-- `workflow_dispatch` records as well. It is a whole-suite run with every gate, so it meets the
+- `workflow_dispatch` records as well. It is a whole-suite run with every gate except the
+  coverage floor and ratchet (D1), which push and whole-suite PR runs still enforce, so it meets the
   backstop's definition. It lets an operator seed the cache at adoption or re-seed it after a
   red schedule without waiting a week. A dispatch on a non-default branch saves into that
   branch's scope only, which matters only to PRs based on that branch (used in §5.3).
@@ -705,7 +710,7 @@ change (it drops `if`, §3.2). It still runs, as proof.
 ### 4.8 README
 
 New section `## Python tests: python-test.yml` → `### pytest-testmon selection`. It holds the
-two input rows and the output row. It gives the per-event behaviour (§1) and the caller
+two input rows and the two output rows. It gives the per-event behaviour (§1) and the caller
 contract:
 - `pytest-testmon` in the locked `dev` extra;
 - a weekly `schedule:` and a `workflow_dispatch:` trigger on the caller workflow;
@@ -844,6 +849,7 @@ Outputs are read from `$GITHUB_OUTPUT`.
 | D1 | `MODE=record`, `COVERAGE=true`, pyproject `[tool.coverage.run] source=["pkg"]`, `branch=true` | `selected=false`, `selection=full`, `line-coverage=true`, `pytest-args=--testmon-noselect --cov-config=$RUNNER_TEMP/kayghd-testmon/coverage.toml --cov-fail-under=0`; that file parses with `tomllib` to `{"tool":{"coverage":{"run":{"source":["pkg"],"branch":false}}}}`; summary contains `line coverage only` |
 | D1b | `MODE=record`, `COVERAGE=false` | `line-coverage=false`, `pytest-args=--testmon-noselect`; no file under `$RUNNER_TEMP/kayghd-testmon` |
 | D1c | `MODE=record`, `COVERAGE=true`, a `.coveragerc` in `$SANDBOX/ws` | exit 1; output contains `::error::testmon: cannot derive a line-only coverage config:` and `.coveragerc`; `$GITHUB_OUTPUT` has no `pytest-args` line |
+| D1d | `MODE=record`, `COVERAGE=true`, pyproject as D1, `RUNNER_TEMP` a sandbox dir whose name contains a space | exit 1; output contains `::error::testmon: cannot derive a line-only coverage config:` and names the whitespace; `$GITHUB_OUTPUT` has no `pytest-args` line |
 | D2 | `MODE=full`, `REASON=push runs the whole suite` | `selected=false`, `selection=full`, `pytest-args=` (empty); summary contains the reason |
 | D3 | `MODE=select`, `MATCHED` empty | `selected=false`, `selection=full`, empty args; summary `no recorded data` |
 | D4 | `MODE=select`, `MATCHED=<PREFIX>20261208-1-1`, `FAKE_TODAY=20261216`, `.testmondata` present, `COVERAGE=true`, pyproject as D1 | `selected=true`, `selection=partial`, `line-coverage=true`, `pytest-args=--testmon-forceselect --cov-config=$RUNNER_TEMP/kayghd-testmon/coverage.toml --cov-fail-under=0` |
@@ -865,7 +871,7 @@ host `python3`, cwd `$SANDBOX/ws`, out file `$SANDBOX/out/coverage.toml`). "Roun
 | C1 | marginalia's shape: `run` `source=["marginalia"]`, `branch=true`; `report` `fail_under=96.5`, `precision=2`, `include_namespace_packages=true` | exit 0; round-trips; `report` keys unchanged, `fail_under` still `96.5` |
 | C2 | parsim's shape: `run` adds `parallel=true`, `patch=["subprocess"]` | exit 0; round-trips; `parallel` and `patch` unchanged |
 | C3 | governalia's shape: `source=["src/governalia"]` and no `include_namespace_packages` | exit 0; round-trips; `source` is the same relative string |
-| C4 | every value type the emitter handles: `paths = {src = ["src/", "/ci/*/src/"]}`, `exclude_also = ['if TYPE_CHECKING:', '\.\.\.$', 'raise NotImplementedError\("x"\)']` (backslashes, quotes), a float, a nested plugin table, a key with a dash | exit 0; round-trips |
+| C4 | every value type the emitter handles: `paths = {src = ["src/", "/ci/*/src/"]}`, `exclude_also = ['if TYPE_CHECKING:', '\.\.\.$', 'raise NotImplementedError\("x"\)']` (backslashes, quotes), a float, a nested plugin table, a key with a dash, and a string with a non-BMP character (`"pragma: no cover 🙈"` in `exclude_also`) | exit 0; round-trips |
 | C5 | no `[tool.coverage]` | exit 0; out file is exactly `run.branch = false` under `tool.coverage` |
 | C6 | `run.branch = false` already | exit 0; round-trips (idempotent) |
 | C7 | a TOML date value under `report` | exit 1; stderr names the key |
@@ -914,20 +920,39 @@ Pilot: marginalia (R-pilot), on its self-hosted `remote-gpu` runner. Load
 suite takes no GPU lock (`gpu-lock: false`). Precondition: `feat/21-testmon-selection` is
 pushed to `KayGHD/KayGHD`.
 
-Scratch branch `ci/testmon-pilot` in `KayGHD/marginalia`, from `origin/main`, never merged:
+Scratch branch `ci/testmon-pilot` in `KayGHD/marginalia`, never merged. It is rebuilt from
+the current `origin/main` right before the runs, not reused from `931bdaf`
+(`verify-steps.md`): marginalia `main` has moved since, and every comparison below is between
+runs of one scratch tree. The rebuild:
 - `pyproject.toml` dev extra gains `pytest-testmon`; `uv lock`.
-- `test.yml`: `uses: KayGHD/KayGHD/.github/workflows/python-test.yml@feat/21-testmon-selection`;
-  `testmon: true`; `testmon-data-paths` = `tests/fixtures/*`, `tests/support/*`,
-  `src/marginalia/data/*`, `src/marginalia/storage/migrations/*` (§3.7); triggers gain
-  `workflow_dispatch:` and `pull_request.branches` gains `ci/testmon-pilot`.
-- `coverage-gates`' `if` gains `&& needs.test.outputs.testmon-line-coverage != 'true'`. The
-  real no-ratchet flag (§4.5) is the adoption follow-up's. For verification, skipping the job on
-  record and selected runs proves the output is wired. Re-verify (after D1): the existing
-  scratch branch `ci/testmon-pilot` (`931bdaf`, `verify-steps.md`) changes its condition from
-  `testmon-selected` to `testmon-line-coverage` and pins the new branch head.
+- `test.yml`: `uses: KayGHD/KayGHD/.github/workflows/python-test.yml@feat/21-testmon-selection`
+  (the reconciled head); `testmon: true`; `testmon-data-paths` = `tests/fixtures/*`,
+  `tests/support/*`, `src/marginalia/data/*`, `src/marginalia/storage/migrations/*` (§3.7);
+  triggers gain `workflow_dispatch:`, and `pull_request.branches` gains `ci/testmon-pilot`.
+- `coverage-gates`' `if` gains `&& needs.test.outputs.testmon-line-coverage != 'true'`. The real
+  no-ratchet flag (§4.5) is the adoption follow-up's. For verification, skipping the job on
+  record and selected runs proves the output is wired.
+- A scratch-only job `testmon-outputs` (`needs: test`, `if: ${{ !cancelled() }}`, on the same
+  runner labels) with one step:
+  `echo "testmon-selected=${{ needs.test.outputs.testmon-selected }} testmon-line-coverage=${{ needs.test.outputs.testmon-line-coverage }}" >> "$GITHUB_STEP_SUMMARY"`.
+  The REST job object carries no outputs, so this summary line is how every stage below reads
+  the two outputs. Below, "outputs line" means that job's summary line.
 
-Stages, each with its assertion:
+Stages, in run order (V4 first: it is the baseline V1 is compared with):
 
+- **V4 baseline: the same tree without testmon.** Branch `ci/testmon-pilot-baseline` off
+  `ci/testmon-pilot`. It removes both `testmon` and `testmon-data-paths` from `test.yml`; with
+  only `testmon` removed, `Testmon plan` exits 1 by design (case P1). Open a draft PR against
+  `ci/testmon-pilot`. Expect:
+  - `test` green; no testmon step executed (all four `skipped` in `gh run view --json jobs`);
+  - outputs line `testmon-selected=false testmon-line-coverage=false`;
+  - `coverage.json` with `meta.branch_coverage == true`; `coverage-gates` running and green.
+  Keep its passed/failed/skipped counts (pytest's final line in `gh run view --log`) and its
+  `coverage.json` `files` key set (`gh run download <id> -n reports`, `jq -S '.files | keys'`)
+  as the baseline. It is a branch-coverage whole-suite run of the scratch tree. The only
+  differences are the two removed inputs and the scratch job; `pytest-testmon` is installed
+  but inactive without its flags (§3.3). Any existing caller run on `@v2` is also unaffected by
+  construction (§4.7).
 - **V1 recording (schedule-equivalent).** `gh workflow run test.yml -R KayGHD/marginalia --ref
   ci/testmon-pilot`. `workflow_dispatch` stands in for `schedule`: both map to `mode=record`
   through one code path (§4.3 step 5, unit P3/P4), and a scheduled run cannot run on a
@@ -937,30 +962,28 @@ Stages, each with its assertion:
   - the pytest log line `testmon: selection deactivated`, and the pytest command line in the
     log contains `--cov-config=` under `_temp/kayghd-testmon/coverage.toml` and
     `--cov-fail-under=0`;
-  - the same passed/failed/skipped counts as the latest green `main` run of `test` (from
-    `gh run view --log`). The coverage total differs by design (line-only vs combined);
-  - from the V1 `reports` artifact (`gh run download <id> -n reports`): `coverage.json` has
-    `meta.branch_coverage == false`. Its `files` key set equals the `files` key set of the
-    `coverage.json` in the latest green `main` run's `reports` artifact:
-    `jq -S '.files | keys'` on both, `diff` empty. This is the check that the derived config
-    reproduces `source` and every other selection setting (tracker item 4). A difference
-    means a key was dropped or a path resolved differently; stop and debug;
-  - `testmon-line-coverage` is `true` and `testmon-selected` is `false` (a `gh api` read of the
-    caller run's `coverage-gates` job, skipped by its `if`);
+  - the same passed/failed/skipped counts as V4. The coverage total differs by design
+    (line-only vs combined);
+  - from the V1 `reports` artifact: `coverage.json` has `meta.branch_coverage == false`. Its
+    `files` key set equals V4's (`diff` of the two `jq -S '.files | keys'` outputs is empty).
+    This is the check that the derived config reproduces `source` and every other selection
+    setting (tracker item 4). A difference means a key was dropped or a path resolved
+    differently; stop and debug;
+  - outputs line `testmon-selected=false testmon-line-coverage=true`; `coverage-gates` skipped;
   - `gh api repos/KayGHD/marginalia/actions/caches --jq '.actions_caches[] | select(.key|startswith("kayghd-testmon-"))'`
     lists one entry, with `ref` `refs/heads/ci/testmon-pilot` and the key's date today.
     Record `size_in_bytes` in the PR description; this is the R-brief-q4 measurement.
-- **V2 selecting PR.** Branch `ci/testmon-pilot-select` off `ci/testmon-pilot`. It changes one
-  function body in a module under `src/marginalia/` that is not in a data path. It is a
-  behaviour-neutral edit, such as a reworded log string inside that function. Open a draft PR
-  against `ci/testmon-pilot`. Expect:
-  - `test` green, with the summary `testmon: selected run, record from <V1 date> (0 days old);
-    line coverage only, coverage floor not enforced`;
-  - pytest reporting deselected tests (`N deselected`) and fewer tests run than V1, with no
-    `TestmonException`;
-  - `coverage.json` with `meta.branch_coverage == false`, and the changed module among its
-    `files` with the changed lines in `executed_lines`;
-  - `testmon-selected` and `testmon-line-coverage` both `true`, so `coverage-gates` is skipped;
+- **V2 selecting PR.** Branch `ci/testmon-pilot-select` off `ci/testmon-pilot`. Choose the edit
+  from V1's `coverage.json`: a module under `src/marginalia/` (not in a data path) and a line
+  in it that V1 lists in `executed_lines`. Change that line behaviour-neutrally, for example a
+  reworded log string or an equivalent expression. Open a draft PR against
+  `ci/testmon-pilot`. Expect:
+  - `test` green, with no `TestmonException`. The summary reads `testmon: selected run, record
+    from <V1 date> (0 days old); line coverage only, coverage floor not enforced`;
+  - V2's passed count is below V1's (pytest's final line in each log);
+  - `coverage.json` with `meta.branch_coverage == false`, and the chosen line in that module's
+    `executed_lines` (so the selected tests did run the change);
+  - outputs line `testmon-selected=true testmon-line-coverage=true`; `coverage-gates` skipped;
   - the job time recorded beside V1's.
 - **V3 data-path PR.** Branch `ci/testmon-pilot-data` off `ci/testmon-pilot`. It changes one
   file under `tests/fixtures/` byte-neutrally, such as a trailing newline on a text fixture
@@ -968,22 +991,16 @@ Stages, each with its assertion:
   change. Open a draft PR against `ci/testmon-pilot`. Expect:
   - `test` green, with the summary `testmon: whole suite — tests/fixtures/<file> matches
     testmon data path tests/fixtures/*`;
-  - the same test count as V1, with no `deselected` from testmon;
+  - the same passed/failed/skipped counts as V4;
   - `coverage.json` with `meta.branch_coverage == true` (no derived config on a whole-suite run);
-  - `testmon-line-coverage` `false`, and `coverage-gates` running and green (floor and ratchet as
-    today).
-- **V4 caller without testmon.** Any existing caller run on `@v2` is unaffected by
-  construction (§4.7). In addition, one marginalia PR run on the scratch branch with both `testmon`
-  and `testmon-data-paths` removed (with only `testmon` removed, `Testmon plan` exits 1 by
-  design, case P1) shows no testmon step executed (all four `skipped` in `gh run view --json jobs`),
-  both outputs `false`, and `coverage.json` with `meta.branch_coverage == true`.
+  - outputs line `testmon-selected=false testmon-line-coverage=false`; `coverage-gates` running
+    and green (floor and ratchet as today).
 
-The re-verify runs V1–V4 against the branch head after the §4.9 reconcile, so it also
-exercises the merged #20 steps on a testmon caller. On the selected run (V2), its `kayghd-tested-*`
-record's `preimage.selection` is `partial` (download the artifact, `jq .preimage.selection`).
-On V3 it is `full`.
+The runs use the branch head after the §4.9 reconcile, so they also exercise the merged #20
+steps on a testmon caller. On V2, the `kayghd-tested-*` record's `preimage.selection` is
+`partial` (download the artifact, `jq .preimage.selection`). On V3 and V4 it is `full`.
 
-Close the draft PRs, delete the three branches and delete the scratch cache entry
+Close the draft PRs, delete the four branches and delete the scratch cache entry
 (`gh cache delete <key> -R KayGHD/marginalia`) after.
 
 ## 6. Out of scope
@@ -1034,7 +1051,7 @@ Phases 1–4 are done on this branch (`d0d8222`). The Q-D amendment and the #20 
 
 | Phase | Work | Size |
 |---|---|---|
-| 6 | `tests/test_testmon.sh`: C1–C9, D1/D1b/D1c, D4/D6/D6b/D6c and S2 updates (red); the stub `.venv/bin/python` exec-through | 0.25 d |
+| 6 | `tests/test_testmon.sh`: C1–C9, D1/D1b/D1c/D1d, D4/D6/D6b/D6c and S2 updates (red); the stub `.venv/bin/python` exec-through | 0.25 d |
 | 7 | `.github/scripts/line-coverage-config.py` (§4.3a); `decide` builds `<cfg>` and emits `line-coverage` (§4.3); to green | 0.25 d |
 | 8 | `python-test.yml`: the `testmon-line-coverage` outputs (§4.1) and the pytest comment wording (§4.7 item 3); `check-python-test-additive.sh` allow-list (§4.7 item 4); README contract (§4.8); `bash tests/run.sh`, actionlint | 0.25 d |
 | 9 | Orchestrator merges `origin/main`; implementer applies §4.9 (python-test.yml order and guards, `check-skip-additive.sh` allowances, deleting `check-python-test-additive.sh`) and §4.6 (`skip-if-tested.sh` `SELECTION`, the record/upload steps in four jobs, `check-shared-steps.sh`, `test_skip_if_tested.sh` cases); `bash tests/run.sh` → 9 files | 0.5 d |
@@ -1082,3 +1099,14 @@ Amendment round 2 (user answer Q-D = D1, and #20 merged as `841d844`; orchestrat
 - round2-20-46: applied — §4.6 re-cited against `841d844` (`skip-if-tested.sh:89-113,108,345-346,373-391,115-120`; `python-test.yml:194,249,549-574`), reconcile steps 1–5 including `check-shared-steps.sh` `PER_JOB_ENV`/`PINNED_IF`.
 - round2-20-49: applied — §4.9 rewritten as the concrete reconcile against `841d844`: conflict resolution per file, the resolved python-test.yml step order and guards, where selection enters the record, and the `check-skip-additive.sh` allowances.
 - round2-20-front: applied — frontmatter Depends on / Origin / Last revised.
+
+Round 3 (`spec-review-r3/triage.jsonl`, reviewed at `134f809`; rulings in `progress.md` "R3 spec review"):
+
+- round3-r3-1: applied — §5.3 rebuilds `ci/testmon-pilot` from current marginalia `origin/main` before the runs; V4 (same tree, testmon inputs removed, branch coverage) runs first and is the baseline for V1's counts and `files` key set, and for V3's counts.
+- round3-r3-2: applied — §5.3 scratch-only `testmon-outputs` job (`needs: test`) echoes both outputs to its step summary; V1–V4 assert that "outputs line"; the `gh api` read wording is gone.
+- round3-r3-3: applied — §4.4 `workflow_dispatch` bullet: every gate except the coverage floor and ratchet (D1), which push and whole-suite PR runs still enforce.
+- round3-r3-4: applied — §4.1 `testmon` input description: both record and select runs measure line coverage only with the floor off. (It changes the §4.1 mapping the additive allow-list pins, so the workflow and the check change with it.)
+- round3-r3-5: applied — §4.3a step 3 `json.dumps(value, ensure_ascii=False)` with the reason; §5.1 C4 adds a non-BMP string.
+- round3-r3-6: applied — §4.3 decide table: both refusal rows include `$RUNNER_TEMP` with whitespace; §4.3a whitespace paragraph points at them; §5.1 D1d; §8 phase 6.
+- round3-r3-7: applied — §5.3 V2 picks the edited line from V1's `executed_lines` and asserts V2 passed < V1 passed and the line in V2's `executed_lines`, not the presence of "deselected".
+- round3-r3-8: applied — §4.8 "the two input rows and the two output rows".
