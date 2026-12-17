@@ -56,8 +56,9 @@ Its blind spots make a backstop necessary. It fingerprints only Python files tha
 (`stores.py:335-366`, `process_code.py:287-315` in the 2.4.2 sdist, per brief §1), and only
 blocks executed while a test runs (`process_code.py:75`: the module-level block "is in every
 fingerprint" of a file the test executed). So data files, pytest configuration and
-collection-time hooks are invisible to it (the built-in force-full list in §4.3 covers the
-configuration files and `uv.lock`). The design answers those gaps three ways: a
+collection-time hooks are invisible to it, and so is Rust source behind a native extension
+(the built-in force-full list in §4.3 covers the configuration files, `uv.lock` and the Rust
+sources and manifests). The design answers those gaps three ways: a
 recorded database older than 8 days is not used (§4.4), data paths force a full run (§4.3), and
 a selected run never counts as a full green run for #20 or for the coverage floor (§4.6, §4.9).
 
@@ -404,7 +405,7 @@ One file, two subcommands, in the house pattern of `.github/scripts/*.sh` (`set 
 pipefail`, `::error::` on refusal, run from the shared-scripts checkout). Constants at the top,
 each defined only here: `MAX_AGE_DAYS=8`; `FORMAT=v1`; `FORCE_FULL_BUILTIN` (`pyproject.toml`,
 `*/pyproject.toml`, `pytest.ini`, `tox.ini`, `setup.cfg`, `.coveragerc`, `uv.lock`,
-`conftest.py`, `*/conftest.py`); `SELECTION_FULL=full`, `SELECTION_PARTIAL=partial`.
+`conftest.py`, `*/conftest.py`, `*.rs`, `Cargo.toml`, `*/Cargo.toml`, `Cargo.lock`); `SELECTION_FULL=full`, `SELECTION_PARTIAL=partial`.
 
 **`plan`** reads `TESTMON`, `DATA_PATHS`, `INPUTS_JSON` and the runner's `GITHUB_EVENT_NAME`,
 `GITHUB_SHA`, `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `RUNNER_OS`, `RUNNER_ARCH`,
@@ -457,8 +458,14 @@ each defined only here: `MAX_AGE_DAYS=8`; `FORMAT=v1`; `FORCE_FULL_BUILTIN` (`py
      dependency change makes testmon drop the environment's rows and re-run every test
      (`db.py:679-723`). Without the built-in, that whole-suite run would still be labelled
      `selected=true`/`partial`, with the floor off and the ratchet skipped. With it, the run is
-     full and floor-enforced. Everything else a suite reads is the caller's
-     `testmon-data-paths` (README, §4.8).
+     full and floor-enforced. Third, Rust: `*.rs`, `Cargo.toml` at any depth and `Cargo.lock`.
+     pytest-testmon fingerprints Python files only (§2). A `native-package` build is forced by
+     `--reinstall-package` (`python-test.yml`, the `uv sync (locked)` step), which leaves the
+     distribution version unchanged, so testmon's package string does not change either
+     (§3.3, `db.py:679-723`). Without these patterns, a Rust-only PR would deselect the tests
+     that reach the changed Rust. They apply unconditionally: in a pure-Python repo they match
+     nothing and cost nothing (bash `*` crosses `/`, so `*.rs` matches at any depth).
+     Everything else a suite reads is the caller's `testmon-data-paths` (README, §4.8).
 
 **`decide`** reads `MODE`, `REASON`, `PREFIX`, `MATCHED`, `COVERAGE`, `RUNNER_TEMP`,
 `GITHUB_OUTPUT` and `GITHUB_STEP_SUMMARY`. It writes `selected`, `selection`, `line-coverage`
@@ -844,6 +851,8 @@ Outputs are read from `$GITHUB_OUTPUT`.
 | P7b | `pull_request`; merge changes `uv.lock` only, `DATA_PATHS` empty | `mode=full`; reason names `uv.lock` |
 | P7c | `pull_request`; merge changes `sub/pyproject.toml` only | `mode=full`; reason names `*/pyproject.toml` |
 | P7d | `pull_request`; merge changes `.coveragerc` only | `mode=full`; reason names `.coveragerc` |
+| P7e | `pull_request`; merge changes `src/lib.rs` only, `DATA_PATHS` empty | `mode=full`; `reason=src/lib.rs matches built-in force-full pattern *.rs` |
+| P7f | `pull_request`; merge changes `bindings/Cargo.toml` only, then (a second case) `Cargo.lock` only | `mode=full`; reason names `*/Cargo.toml`, then `Cargo.lock` |
 | P8 | `pull_request`; merge changes `src/m.py` only | `mode=select`; `key` begins with `prefix` |
 | P9 | `pull_request`; single-commit repo, no `origin` remote | `mode=full`; `reason` begins `changed files unavailable` |
 | P10 | `INPUTS_JSON='{"a":1,"b":"x"}'` vs `'{"b":"x","a":1}'`, then `'{"a":2,"b":"x"}'` | same `prefix` for the first two; different for the third |
@@ -1120,3 +1129,7 @@ Round 4 (`spec-review-r4/summary.md`, verify-only at `d10ced9`):
 - round4-N1: applied — §4.3a step 3 escapes U+007F after `json.dumps(..., ensure_ascii=False)`, with the reason; §5.1 C4 adds a DEL-bearing string.
 - round4-N2: applied — §8 phase 8 lists the `testmon` input description edit (§4.1).
 - round4-N3: applied — §5.3 V2 picks a line inside a function body (not a `def`, decorator or module-level line) from V1's `executed_lines`.
+
+Final review r2 (ledger `progress.md` "FINAL R2"):
+
+- final-r2-FR2-I1: applied — §4.3 `FORCE_FULL_BUILTIN` gains `*.rs`, `Cargo.toml`, `*/Cargo.toml`, `Cargo.lock` with the "Third, Rust" rationale (Python-only fingerprints; `--reinstall-package` keeps the version); §2 mention; §5.1 P7e (`src/lib.rs`) and P7f.
