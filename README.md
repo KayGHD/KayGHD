@@ -147,8 +147,8 @@ Testing both backends in one job is the caller's pytest suite, with a CI-only gu
 
 Behaviour per event:
 
-- **Record** (`schedule`, `workflow_dispatch`): the whole suite runs with `--testmon-noselect`, measuring line coverage only; the coverage floor is not enforced. When the job succeeds, `.testmondata` is saved to the Actions cache under a key that carries the date.
-- **Select** (`pull_request`): the newest record for the same workflow inputs is restored. If one exists, is at most 8 days old, and the pull request changes no force-full path, pytest runs with `--testmon-forceselect`, so only the affected tests that also match the caller's `-m` run. Coverage is line-only, measured with a config derived from `pyproject.toml` (`<cfg>`), and the floor is off (`<cfg>` and `--cov-fail-under=0`, passed only when `coverage` is on); diff coverage still applies. Otherwise the whole suite runs as without testmon.
+- **Record** (`schedule`, `workflow_dispatch`): the whole suite runs with `--testmon-noselect`; when `coverage` is on, it measures line coverage only and the coverage floor is not enforced. When the job succeeds, `.testmondata` is saved to the Actions cache under a key that carries the date.
+- **Select** (`pull_request`): the newest record for the same workflow inputs is restored. If one exists, is at most 8 days old, and the pull request changes no force-full path, pytest runs with `--testmon-forceselect`, so only the affected tests that also match the caller's `-m` run. When `coverage` is on, coverage is line-only, measured with a config derived from `pyproject.toml` (`--cov-config=$RUNNER_TEMP/kayghd-testmon/coverage.toml`), and the floor is off (`--cov-fail-under=0`); diff coverage still applies. Without such a record, or when a force-full path changed, the whole suite runs as without testmon.
 - **Full** (every other event): the whole suite runs, with no testmon option.
 
 Caller contract:
