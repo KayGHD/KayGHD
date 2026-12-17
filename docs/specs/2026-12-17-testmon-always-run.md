@@ -418,7 +418,7 @@ Plan (`run_plan`, git sandbox from `mk_pr_repo` unless stated):
 | A4 | as A2, a second line `tests/gone_test.py` (not tracked) | exit 1; message names `tests/gone_test.py` and `matches no tracked test file`; no outputs |
 | A5 | as A2, `ALWAYS_RUN=tests/arch/conftest.py` | exit 1 (not a test file) |
 | A6 | `tests/test_new.py` present in the worktree, untracked; `ALWAYS_RUN=tests/test_new.py` | exit 1 (tracked files only) |
-| A7 | tracked `tests/test a.py`, `ALWAYS_RUN='tests/test a.py'` | exit 1; `contains whitespace` |
+| A7 | tracked `tests/test_a b.py`, `ALWAYS_RUN='tests/test_a b.py'` | exit 1; `contains whitespace` |
 | A8 | tracked `-x/test_y.py` added with `git add -- -x/test_y.py`, `ALWAYS_RUN='-x/*'` | exit 1; `starts with -` |
 | A9 | `GITHUB_EVENT_NAME=push` and `schedule` with A2's tree and input | `mode=full` / `record`; `always-run` as A2 (validated and resolved on every event) |
 | A10 | `ALWAYS_RUN` empty, a non-git sandbox (as P3) | exit 0; `always-run=` present and empty; no `git` call needed |
@@ -590,3 +590,7 @@ Spec review r2 (`spec-review-r2/`, verify-only at `9484fd9`): s1..s10 resolved; 
 
 - r2-1: applied — §5.2 stub's TERM trap kills its sleep.
 - r2-2: applied — coreutils `NEWS` line number dropped (version-dependent).
+
+Plan review r1 (`plan-review-r1/triage.jsonl`):
+
+- p1: applied — §5.1 A7 tracks `tests/test_a b.py`: `tests/test a.py` is not a test file (basename fails `test_*.py`), so §4.3 step 6 refused it before the whitespace check.

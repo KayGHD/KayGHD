@@ -3,13 +3,13 @@ Spec: docs/specs/2026-12-17-testmon-always-run.md
 Status: Ready to execute
 Effort: about 1.5 days (Tasks 1-4); Task 5 and the caller verification are the orchestrator's and excluded
 Dependencies: #21 merged as a8bf8ad (this branch's base). The caller verification needs this branch pushed to KayGHD/KayGHD and a marginalia scratch branch (spec §5.4).
-Last revised: 2026-12-17
+Last revised: 2026-12-17 (plan review r1: p1-p7 applied)
 Skeleton:
   - "Task 1: testmon.sh plan validates and resolves testmon-always-run; tests A1-A12, P9 change"
   - "Task 2: testmon.sh decide emits always-run-args / always-run-paths and the second summary line; tests E1-E5, D6d change"
   - "Task 3: new testmon-passes.sh (two passes, exit rule, signal forward); new tests/test_testmon_passes.sh R1-R10, R5b, R9b"
   - "Task 4: python-test.yml input and wiring; check-skip-additive.sh allow-list; S3 and GPU-path P4; README"
-  - "Task 5 (orchestrator): open the PR, review it, receive the review"
+  - "Task 5 (orchestrator): local gates, code review, then open the PR"
   - "Caller verification (orchestrator, after review): spec §5.4 W0-W4"
 ---
 
@@ -42,7 +42,7 @@ Skeleton:
 
 1. **A directory line without a trailing slash** (`tests/arch`): it must resolve like `tests/arch/`, through the `$L/*` arm. Test A2b, Task 1.
 2. **CRLF line endings in the input** (a caller's YAML edited on Windows): `trim` must strip the `\r`, or every line is refused as unmatched. Test A2c, Task 1.
-3. **A non-ASCII path** (`tests/ä/test_x.py`): `core.quotePath=false` must keep it unquoted in `always-run`, as P12 does for data paths. Test A12, Task 1.
+3. **A non-ASCII path** (`tests/ä/test_x.py`): the NUL-delimited read of `ls-files -z` must keep it unquoted in `always-run`, as P12 does for data paths (`-z` never quotes; `core.quotePath=false` is belt-and-braces). Test A12, Task 1.
 4. **Both passes exit 5**: pass 1's 5 becomes 0, so the job fails on pass 2's 5 with the always-run error, not on pass 1. Test R5b, Task 3.
 5. **The GPU-lock path with always-run files**: the queued `sh -c '…; exec "$@"'` must exec the script, and both passes must run under the queue. Test P4 in `tests/test_gpu_lock_inputs.sh`, Task 4.
 
@@ -64,6 +64,7 @@ Difficulty: subtle (NUL-delimited git output, unquoted globs, `die` must not run
   - A2b: A2's tree, `ALWAYS_RUN=tests/arch` → `always-run=tests/arch/test_g.py`.
   - A2c: A2's tree, `ALWAYS_RUN=$'tests/test_identity.py\r\ntests/arch/\r\n'` → `always-run=tests/arch/test_g.py tests/test_identity.py` (git order, not line order).
   - A6: create `tests/test_new.py` after `mk_pr_repo`, so it is untracked.
+  - A7: track `tests/test_a b.py` (a test-file basename, so it reaches the whitespace check after the unmatched-line check) and set `ALWAYS_RUN='tests/test_a b.py'` → exit 1, `contains whitespace`.
   - A8: create the file as `mkdir -p ./-x && : >./-x/test_y.py` before `mk_pr_repo` (`add_file` would pass `-x` to `mkdir` as an option).
   - A9: two runs, `GITHUB_EVENT_NAME=push` (`mode=full`) and `schedule` (`mode=record`), each `always-run` as A2.
   - A10 / A11: non-git sandbox, `GITHUB_EVENT_NAME=schedule` (as P3).
@@ -101,7 +102,7 @@ Difficulty: routine. Effort: 0.35 d. Depends on Task 1 (same files; commit after
 - Consumes: `run_decide`, `decide_ws`, `assert_decision`, `cfg_args`, `DPFX`, `LC_NOTE`.
 - Produces: `decide` reads env `ALWAYS_RUN_FILES` (space-separated, default empty) and writes `always-run-args` and `always-run-paths` after `pytest-args`. `emit SELECTED SELECTION LINECOV ARGS AR_ARGS AR_PATHS SUMMARY`. Task 3's script and Task 4's step consume `pytest-args`, `always-run-args`, `always-run-paths` as env `TESTMON_ARGS`, `ALWAYS_RUN_ARGS`, `ALWAYS_RUN_PATHS`.
 
-- [ ] **Step 1: Write the failing tests** — E1-E5 exactly as the spec §5.1 decide table, each in `decide_ws touch .testmondata` with `"MATCHED=${DPFX}20261208-1-1"` and `"ALWAYS_RUN_FILES=tests/a_test.py tests/test_b.py"` unless the row says otherwise. E1 asserts the summary file equals `$'testmon: selected run, record from 20261208 (8 days old); '"$LC_NOTE"$'\ntestmon: always-run, outside the selection and without testmon (2 file(s)): tests/a_test.py, tests/test_b.py'` and `wc -l` of `$GITHUB_OUTPUT` is 6. E3 uses D1's expectations, E4 D2's and D5's; each of E3-E5 asserts both new outputs empty and one summary line. D6d: `assert_eq 6` output lines.
+- [ ] **Step 1: Write the failing tests** — E1-E5 exactly as the spec §5.1 decide table, each in `decide_ws touch .testmondata` with `"MATCHED=${DPFX}20261208-1-1"` and `"ALWAYS_RUN_FILES=tests/a_test.py tests/test_b.py"` unless the row says otherwise. E1 asserts the summary file equals `$'testmon: selected run, record from 20261208 (8 days old); '"$LC_NOTE"$'\ntestmon: always-run, outside the selection and without testmon (2 file(s)): tests/a_test.py, tests/test_b.py'` and `wc -l` of `$GITHUB_OUTPUT` is 6. E3 uses D1's expectations, E4 D2's and D5's; each of E3-E5 asserts both new outputs present and empty (`wc -l` of `$GITHUB_OUTPUT` is 6, and `grep -cxE 'always-run-(args|paths)=' "$GITHUB_OUTPUT"` is 2) and one summary line, so each fails before the change (`out_value` of a missing key is empty). D6d: `assert_eq 6` output lines.
 
 - [ ] **Step 2: Run to verify it fails**
 
@@ -144,7 +145,7 @@ Difficulty: subtle (background launch, `set -e` with `wait`, trap exit codes, si
 Run: `bash tests/test_testmon_passes.sh`
 Expected: exit 1, `FAIL:` lines for every case (the script does not exist), ending `test_testmon_passes.sh: N failure(s)`. R9/R9b fail on the pid-file timeout, not by hanging.
 
-- [ ] **Step 3: Implement `.github/scripts/testmon-passes.sh`** — `set -euo pipefail`; header comment states the §4.5 contract (argv, env, exit rule, signals); traps set before the first launch: a handler taking the exit code sends TERM to the running pass (`kill -TERM "$pid" 2>/dev/null || true`), `wait "$pid" || true`, then `exit` 143 (TERM) or 130 (INT). Usage check: `<n>` matches `^[0-9]+$`, at least `n` words follow, `ALWAYS_RUN_PATHS` non-empty. A pass function: log `testmon: pass <k>: .venv/bin/pytest` plus ` %q` per word, launch `env --default-signal=INT,QUIT .venv/bin/pytest <words> 0<&0 &`, `pid=$!`, `rc=0; wait "$pid" || rc=$?`. Word order per §4.5 steps 2-3 (paths last). Then the exit rule of §4.5 step 4.
+- [ ] **Step 3: Implement `.github/scripts/testmon-passes.sh`** — `set -euo pipefail`; header comment states the §4.5 contract (argv, env, exit rule, signals); `pid=` initialised, then traps set, both before the first launch (so a signal before the first `pid=$!` does not trip `set -u`): a handler taking the exit code sends TERM to the running pass (`kill -TERM "$pid" 2>/dev/null || true`), `wait "$pid" || true`, then `exit` 143 (TERM) or 130 (INT). Usage check: `<n>` matches `^[0-9]+$`, at least `n` words follow, `ALWAYS_RUN_PATHS` non-empty. A pass function: log `testmon: pass <k>: .venv/bin/pytest` plus ` %q` per word, launch `env --default-signal=INT,QUIT .venv/bin/pytest <words> 0<&0 &`, `pid=$!`, `rc=0; wait "$pid" || rc=$?`. Word order per §4.5 steps 2-3 (paths last). Then the exit rule of §4.5 step 4.
 
 - [ ] **Step 4: Run to verify it passes**
 
@@ -186,7 +187,7 @@ fi
 - [ ] **Step 1: Write the failing tests**
   - `tests/test_testmon.sh`: `run_pytest_step TESTMON_ARGS [ALWAYS_RUN_ARGS ALWAYS_RUN_PATHS]` passes the two extra env vars (default empty); the sandbox gets `.kayghd-ci/.github/scripts` as a symlink to `$REPO_DIR/.github/scripts`; the stub appends `printf '[%s]' "$@"` plus a newline per call (`>>`). S1, S2 expectations unchanged (one line). S3 exactly as spec §5.1: `pytest-args.log` is the two lines given there.
   - `tests/test_gpu_lock_inputs.sh` P4 (Review Focus 5): `mk_pytest_fixture`, the same symlink under `ws`, `run_pytest_step GPU_LOCK=true VRAM_MB= 'TESTMON_ARGS=--testmon-forceselect --ignore=tests/test_g.py' ALWAYS_RUN_ARGS=--no-testmon ALWAYS_RUN_PATHS=tests/test_g.py` → exit 0; `assert_call_line` for `pytest --testmon-forceselect --ignore=tests/test_g.py` and `pytest --no-testmon tests/test_g.py`; the queue argv is `$UNSIZED_ARGV`.
-  - `tests/check-skip-additive.sh` (spec §4.6, exactly): `TESTMON_INPUTS` gains `testmon-always-run` with the §4.1 mapping verbatim; `LOCATE_IF` and `TEST_SHARED_IF` gain ` || inputs.testmon-always-run != ''` right after `inputs.testmon-data-paths != ''`; `TESTMON_PRE_PYTEST`: `Testmon plan`'s `if` is `${{ inputs.testmon || inputs.testmon-data-paths != '' || inputs.testmon-always-run != '' }}` and its env gains `ALWAYS_RUN: ${{ inputs.testmon-always-run }}`, `Testmon decide`'s env gains `ALWAYS_RUN_FILES: ${{ steps.testmon-plan.outputs.always-run }}`; `PYTEST_ENV_ADDED` gains `ALWAYS_RUN_ARGS: ${{ steps.testmon-decide.outputs.always-run-args }}` and `ALWAYS_RUN_PATHS: ${{ steps.testmon-decide.outputs.always-run-paths }}`; `PYTEST_RUN_EDITS` is the three edits below; the header's assertion list names the new input, the widened `if`s, the env additions and the `pytest_cmd` edit.
+  - `tests/check-skip-additive.sh` (spec §4.6, exactly): `TESTMON_INPUTS` gains `testmon-always-run` with the §4.1 mapping verbatim; `LOCATE_IF` and `TEST_SHARED_IF` gain ` || inputs.testmon-always-run != ''` right after `inputs.testmon-data-paths != ''`; `TESTMON_PRE_PYTEST`: `Testmon plan`'s `if` is `${{ inputs.testmon || inputs.testmon-data-paths != '' || inputs.testmon-always-run != '' }}` and its env gains `ALWAYS_RUN: ${{ inputs.testmon-always-run }}`, `Testmon decide`'s env gains `ALWAYS_RUN_FILES: ${{ steps.testmon-plan.outputs.always-run }}`; `PYTEST_ENV_ADDED` gains `ALWAYS_RUN_ARGS: ${{ steps.testmon-decide.outputs.always-run-args }}` and `ALWAYS_RUN_PATHS: ${{ steps.testmon-decide.outputs.always-run-paths }}`; `PYTEST_RUN_EDITS` is the three edits below; the header's assertion list names the new input, the widened `if`s, the env additions and the `pytest_cmd` edit, and its closing sentence stops saying the next change rebaselines `BASELINE` (a testmon change grows the allow-list against the same baseline).
 
 ```python
 PYTEST_RUN_EDITS = (
@@ -207,7 +208,7 @@ PYTEST_RUN_EDITS = (
 Run: `bash tests/test_testmon.sh; bash tests/test_gpu_lock_inputs.sh; bash tests/check-skip-additive.sh`
 Expected: S3 fails (one call, `[--testmon-forceselect][--ignore=tests/test_g.py][-m][not slow][-rA]` only), S1/S2 pass; P4 fails (no `pytest --no-testmon tests/test_g.py` line); the additive check fails with `python-test.yml: (1) input 'testmon-always-run' missing` and `(2)` lines for the two `if`s, both testmon steps and `pytest`.
 
-- [ ] **Step 3: Edit `.github/workflows/python-test.yml`** — spec §4.1 input verbatim after `testmon-data-paths`; spec §4.2 steps 1-4: the two `if`s, `Testmon plan`'s `if` and `ALWAYS_RUN` env, `Testmon decide`'s `ALWAYS_RUN_FILES` env, the `pytest` env pair, the block above, and both invocations to `"${pytest_cmd[@]}" ${{ inputs.pytest-args }}` (the GPU one keeps its ` 0<&0 &`). No other line changes.
+- [ ] **Step 3: Edit `.github/workflows/python-test.yml`** — spec §4.1 input verbatim after `testmon-data-paths`; spec §4.2 steps 1-4: the two `if`s, `Testmon plan`'s `if` and `ALWAYS_RUN` env, `Testmon decide`'s `ALWAYS_RUN_FILES` env, the `pytest` env pair, the block above, and both invocations to `"${pytest_cmd[@]}" ${{ inputs.pytest-args }}` (the GPU one keeps its ` 0<&0 &`). The comment above `Testmon plan` also names the new refusals (`testmon-always-run` without testmon; a line that matches no tracked test file, or a resolved path with whitespace or a leading `-`). No other line changes.
 
 - [ ] **Step 4: Run to verify they pass, then the negative probe**
 
@@ -233,12 +234,14 @@ git commit -m "feat(python-test): testmon-always-run input runs unselectable tes
 
 Not an implementer task; no failing-test or implementation steps; no day estimate.
 
-1. Run `/superpowers:finishing-a-development-branch`, option 2 "Push and create a Pull Request" (body closes #24 per the spec front matter). Arm `kayghd:pr-checks-watch` on the PR.
-2. Run `/pr-review-toolkit:review-pr` scoped to `git diff origin/main...HEAD`.
-3. Post the summary: `gh pr comment <n> --body-file <summary-file>`.
-4. Run `/superpowers:receiving-code-review` on the findings: fix confirmed ones on the branch (re-run the affected focused tests and `bash tests/run.sh`), push back with evidence otherwise, push, re-arm `kayghd:pr-checks-watch`.
+This repo has no CI (profile `required_checks: []`), so the gates are local and the review comes before the PR.
 
-Verification: the summary is a PR comment; every Critical/Important finding is fixed (commit named) or answered with evidence in a PR comment; every check passes. Merging and moving the `v2` tag are out of scope here.
+1. Run the local gates: `uvx --from actionlint-py==1.7.12.25 actionlint` (exit 0) and `bash tests/run.sh` (`tests/run.sh: all 10 file(s) passed`).
+2. Review with `superpowers:requesting-code-review` over `git diff origin/main...HEAD`.
+3. Take the findings through `superpowers:receiving-code-review`: fix confirmed ones on the branch (re-run the affected focused tests and both gates), push back with evidence otherwise.
+4. Run `/superpowers:finishing-a-development-branch`, option 2 "Push and create a Pull Request", with a body that closes #24 and names the local gates run. No `kayghd:pr-checks-watch`.
+
+Verification: both gates pass on the PR head; every Critical/Important finding is fixed (commit named) or answered with evidence; the PR body names the gates. Merging and moving the `v2` tag are out of scope here.
 
 ## Caller verification (orchestrator, after review)
 
@@ -259,3 +262,15 @@ Not implementer work. After Task 5, with this branch pushed, the orchestrator ru
 | §5.2 R1-R10, R9b | 3 |
 | §5.3 static checks, negative probe, `run.sh` count 10 | 4, controller |
 | §5.4 W0-W4 | Caller verification |
+
+## Review triage
+
+Plan review r1 (`plan-review-r1/triage.jsonl`; p1..p7 = kept rows in order, all FIX-NOW):
+
+- p1: applied — Task 1 Step 1 A7 bullet tracks `tests/test_a b.py`; spec §5.1 A7 row and spec `## Review triage` updated.
+- p2: applied — Task 2 Step 1: E3-E5 assert both new output lines present (`wc -l` 6, `grep -cxE` 2), so they fail red.
+- p3: applied — Task 5 reworded to the no-CI path: local gates, `superpowers:requesting-code-review` / `receiving-code-review`, then the PR naming the gates; no `kayghd:pr-checks-watch`.
+- p4: applied — Task 4 Step 3: the comment above `Testmon plan` names the new refusals.
+- p5: applied — Task 4 Step 1: `check-skip-additive.sh` header's closing sentence stops promising a rebaseline.
+- p6: applied — Review Focus 3: A12 pins the NUL-delimited read; `core.quotePath=false` is belt-and-braces.
+- p7: applied — Task 3 Step 3: `pid=` initialised before the traps.
