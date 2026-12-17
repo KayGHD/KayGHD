@@ -1,6 +1,6 @@
 ---
 Spec: docs/specs/2026-12-16-testmon-selection.md
-Status: Draft for review (amendment: #20 reconcile and line-only coverage)
+Status: Ready
 Effort: about 1.6 days remaining (Tasks 7, 8a-8c, 5); Tasks 1-4 done; Task 6 excluded
 Dependencies: #20 merged as 841d844 on origin/main; Task 7 merges it in. Task 5 needs this branch pushed to KayGHD/KayGHD after Task 8c.
 Last revised: 2026-12-16
@@ -10,7 +10,7 @@ Skeleton:
   - "Task 3 (done): rebaseline tests/check-python-test-additive.sh (retired by Task 7)"
   - "Task 4 (done): python-test.yml inputs/outputs/steps + S1-S2 + README section"
   - "Task 7: merge origin/main; resolve per spec §4.9; allowances into check-skip-additive.sh; selection into #20's record (§4.6)"
-  - "Task 8a: line-coverage-config.py + tests C1-C12"
+  - "Task 8a: line-coverage-config.py + tests C1-C13"
   - "Task 8b: decide derives the config, emits line-coverage; D-case updates; stub exec-through"
   - "Task 8c: python-test.yml testmon-line-coverage outputs, testmon description, floor comment; check-skip-additive.sh allowances; README"
   - "Task 5 (orchestrator): marginalia scratch-branch verification V4, V1-V3 against the reconciled head"
@@ -256,16 +256,16 @@ git commit --no-edit -m "Merge origin/main: reconcile testmon with skip-if-teste
   - R2 `SELECTION=partial`: `rec_file=$(SELECTION=partial make_record)`; `jq -r .preimage.selection "$rec_file"` = `partial`; `out_value record-name` matches `^kayghd-tested-[0-9a-f]{64}$` and differs from the record-name of `make_record` with `SELECTION` unset.
   - R3 `SELECTION=bogus`: `.preimage.selection` = `full`.
   - R4 `SELECTION` unset, and again `SELECTION=` (empty, as lint/rust pass it): each `out_value record-name` equals the `find` record-name saved before `make_record` (`record_name` helper, `:138-141`); `.preimage.selection` = `full`.
-  - R5 `WF_SHA=` (record fails): exit non-zero; `grep -c '^record-name=' "$GITHUB_OUTPUT"` = `0`.
+  - R5 `WF_SHA=` (record fails): call directly, not through `make_record` (its command substitution hides `$RC`): `: >"$GITHUB_OUTPUT"; WF_SHA= run_capture bash "$SCRIPT" record`; then `$RC` is not `0` and `grep -c '^record-name=' "$GITHUB_OUTPUT"` = `0`.
   Run: `bash tests/test_skip_if_tested.sh`
   Expected: exit 1; FAIL lines for R2 (selection `full`, empty record-name) and R4 (empty record-name); R3 and R5 may already pass.
 
 - [ ] **Step 8: Implement in `skip-if-tested.sh`** — `preimage` passes `--arg selection` = `partial` iff `${SELECTION:-} == partial`, else `full`, replacing the constant at `:108`; `write_record` appends `printf 'record-name=%s\n' "$(record_name_of "$PREIMAGE")" >>"$GITHUB_OUTPUT"` after the record file is written, as its last action.
   Run: `bash tests/test_skip_if_tested.sh` → `test_skip_if_tested.sh: ok`.
 
-- [ ] **Step 9: Pin the workflow contract in `check-shared-steps.sh` (red)** — `PER_JOB_ENV[RECORD]` gains `SELECTION`; beside the `REPORTS_ID` check (`:268-274`), `env.SELECTION` must be `${{ steps.testmon-decide.outputs.selection || 'full' }}` in python-test.yml and `''` elsewhere; `PINNED_IF[UPLOAD]` becomes `${{ success() && github.event_name == 'pull_request' && steps.tested-record.outputs.record-name != '' }}`. `id: tested-record` and the upload's `name: ${{ steps.tested-record.outputs.record-name }}` are in the common mapping, so every job must carry them.
+- [ ] **Step 9: Pin the workflow contract in `check-shared-steps.sh` (red)** — `PER_JOB_ENV[RECORD]` gains `SELECTION`; beside the `REPORTS_ID` check (`:268-274`), `env.SELECTION` must be `${{ steps.testmon-decide.outputs.selection || 'full' }}` in python-test.yml and `''` elsewhere; `PINNED_IF[UPLOAD]` becomes `${{ success() && github.event_name == 'pull_request' && steps.tested-record.outputs.record-name != '' }}`; a new `PINNED_NAME` check beside `PINNED_IF` requires python-test.yml `Upload the tested record` `with.name` == `${{ steps.tested-record.outputs.record-name }}` (failure line: `python-test.yml job 'test' step 'Upload the tested record' must have with.name: …`). `common()` compares each job with python-test.yml, so the pinned python-test values (`id: tested-record`, the upload `if` and `with.name`) reach python-lint and rust-pyo3 through that comparison.
   Run: `bash tests/check-shared-steps.sh`
-  Expected: exit 1, naming `env.SELECTION` in all four jobs and the `Upload the tested record` `if` in python-test.yml.
+  Expected: exit 1, naming `env.SELECTION` in all four jobs, and the `Upload the tested record` `if` and `with.name` in python-test.yml.
 
 - [ ] **Step 10: Edit the four jobs** — `Record the tested state` gains `id: tested-record` and `env.SELECTION` (python-test: `${{ steps.testmon-decide.outputs.selection || 'full' }}`; python-lint `lint`, rust-pyo3 `rust` and `python`: `SELECTION: ''`); `Upload the tested record` takes `if` and `name` from `steps.tested-record.outputs.record-name`.
   Run: `bash tests/check-shared-steps.sh && bash tests/check-skip-additive.sh && bash tests/test_skip_if_tested.sh && uvx --from actionlint-py==1.7.12.25 actionlint`
@@ -294,9 +294,10 @@ Model: sonnet. Effort: 0.15 d. Depends on Task 7 (edits the merged tree).
   - C10: no `pyproject.toml` in `$SANDBOX/ws` → exit 1; stderr contains `pyproject.toml`; no out file.
   - C11: `pyproject.toml` with `[tool.coverage.run` (unterminated header) → exit 1; output is one line containing `pyproject.toml`; no `Traceback`.
   - C12: a table `[tool.coverage."my.plugin"]` with `opt = "a b"` and a table `[tool.coverage."two words"]` → exit 0; round-trips.
-  - The C7, C8, C10 cases also assert `[[ ! -e $SANDBOX/out/coverage.toml ]]`.
+  - C13: `tox.ini` with a `[coverage:report]` section beside a valid pyproject → exit 1; stderr names `tox.ini`; no out file.
+  - The C7, C8, C10, C13 cases also assert `[[ ! -e $SANDBOX/out/coverage.toml ]]`.
   Run: `bash tests/test_testmon.sh`
-  Expected: exit 1; FAIL lines for C1-C12 only (the script does not exist); P, D, S cases still pass.
+  Expected: exit 1; FAIL lines for C1-C13 only (the script does not exist); P, D, S cases still pass.
 
 - [ ] **Step 2: Implement** the five §4.3a steps in order (refusals → load → copy + `run.branch = false` → serialise → round-trip check → write). Serialise: any non-table value directly under `tool.coverage` under a `[tool.coverage]` header first, then each table under `[tool.coverage.<seg>…]` with every segment written by the string encoder, nested tables recursively as dotted headers, keys by the string encoder; strings `json.dumps(v, ensure_ascii=False).replace("\x7f", "\\u007f")`; `bool` before `int`; `int`/`float` by `repr`; lists element by element (inline tables inside lists encoded as `{k = v, …}`); anything else refused naming the dotted key. Module docstring states the contract only.
   Run: `bash tests/test_testmon.sh`
@@ -419,3 +420,9 @@ Amendment (orchestrator plan-amend brief; spec at `f334edb`, after spec reviews 
 - round4-N2: applied — Global Constraints pins the §4.1 `testmon` description; Task 8c edits it in the workflow and in `check-skip-additive.sh`, with a negative probe.
 - round4-N3: applied — Task 5 V2 picks a line inside a function body from V1's `executed_lines`.
 - Tasks 1-4: marked done with their commits; bodies kept unchanged as the record.
+
+Plan review r3 (`plan-review-r3/triage.jsonl`, reviewed at `78bf28b`):
+
+- round3-pr3-1: applied — Task 7 Step 9: `PINNED_NAME` pins python-test.yml `Upload the tested record` `with.name` to `steps.tested-record`; added to the RED expectation; the "common mapping" claim replaced by the `common()` comparison with python-test.yml.
+- round3-pr3-2: applied — Task 7 Step 7: R5 calls `run_capture bash "$SCRIPT" record` directly, not `make_record`.
+- round3-pr3-3: applied — Task 8a Step 1: C13, `tox.ini` with `[coverage:report]` refused, naming `tox.ini`, no out file.
