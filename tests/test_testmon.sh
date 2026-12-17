@@ -72,7 +72,7 @@ add_file() {
 run_plan() {
   local sha
   sha=$(git rev-parse -q --verify HEAD 2>/dev/null) || sha=
-  run_capture env TESTMON=true DATA_PATHS= INPUTS_JSON='{}' RUNNER_OS=Linux RUNNER_ARCH=X64 \
+  run_capture env TESTMON=true DATA_PATHS= ALWAYS_RUN= INPUTS_JSON='{}' RUNNER_OS=Linux RUNNER_ARCH=X64 \
     GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=1 GITHUB_EVENT_NAME=pull_request GITHUB_SHA="$sha" \
     "$@" bash "$SCRIPT" plan
 }
@@ -424,7 +424,7 @@ teardown_sandbox
 # (select mode defaults), today 20261216 and coverage on. Each VAR=VAL overrides a default.
 run_decide() {
   run_capture env FAKE_TODAY=20261216 PREFIX=kayghd-testmon-v1-Linux-X64-0123456789abcdef- \
-    COVERAGE=true "$@" bash "$SCRIPT" decide
+    COVERAGE=true ALWAYS_RUN_FILES= "$@" bash "$SCRIPT" decide
 }
 
 # assert_decision ID SELECTED SELECTION LINECOV ARGS SUMMARY: the outputs and the summary line.
@@ -605,7 +605,7 @@ assert_eq 0 "$RC" "D6d exit"
 assert_eq false "$(out_value selected)" "D6d selected"
 assert_eq full "$(out_value selection)" "D6d selection"
 assert_eq 1 "$(wc -l <"$GITHUB_STEP_SUMMARY")" "D6d summary lines"
-assert_eq 4 "$(wc -l <"$GITHUB_OUTPUT")" "D6d output lines"
+assert_eq 6 "$(wc -l <"$GITHUB_OUTPUT")" "D6d output lines"
 assert_contains "$(<"$GITHUB_STEP_SUMMARY")" \
   "testmon: whole suite — cannot derive a line-only coverage config: " "D6d summary"
 teardown_sandbox
@@ -657,6 +657,69 @@ setup_sandbox
 decide_ws
 run_decide MODE=bogus
 assert_decision D9b false full false "" "testmon: whole suite — no plan"
+teardown_sandbox
+
+# assert_no_always_run ID: both always-run outputs are present and empty, in six output lines.
+assert_no_always_run() {
+  assert_eq 6 "$(wc -l <"$GITHUB_OUTPUT")" "$1 output lines"
+  assert_eq 2 "$(grep -cxE 'always-run-(args|paths)=' "$GITHUB_OUTPUT")" "$1 empty always-run outputs"
+  assert_eq 1 "$(wc -l <"$GITHUB_STEP_SUMMARY")" "$1 summary lines"
+}
+
+AR_FILES='tests/a_test.py tests/test_b.py'
+
+# E1 a selected run ignores the always-run files and hands them over with their own arguments
+setup_sandbox
+decide_ws touch .testmondata
+run_decide MODE=select "MATCHED=${DPFX}20261208-1-1" "ALWAYS_RUN_FILES=$AR_FILES"
+assert_decision E1 true partial true \
+  "--testmon-forceselect $(cfg_args) --ignore=tests/a_test.py --ignore=tests/test_b.py" \
+  "testmon: selected run, record from 20261208 (8 days old); $LC_NOTE"$'\ntestmon: always-run, outside the selection and without testmon (2 file(s)): tests/a_test.py, tests/test_b.py'
+assert_eq "--no-testmon --cov-append $(cfg_args)" "$(out_value always-run-args)" "E1 always-run-args"
+assert_eq "tests/a_test.py tests/test_b.py" "$(out_value always-run-paths)" "E1 always-run-paths"
+assert_eq 6 "$(wc -l <"$GITHUB_OUTPUT")" "E1 output lines"
+teardown_sandbox
+
+# E2 without coverage the always-run arguments carry no coverage argument
+setup_sandbox
+decide_ws touch .testmondata
+run_decide MODE=select COVERAGE=false "MATCHED=${DPFX}20261208-1-1" "ALWAYS_RUN_FILES=$AR_FILES"
+assert_eq "--testmon-forceselect --ignore=tests/a_test.py --ignore=tests/test_b.py" \
+  "$(out_value pytest-args)" "E2 pytest-args"
+assert_eq "--no-testmon" "$(out_value always-run-args)" "E2 always-run-args"
+teardown_sandbox
+
+# E3 a recording run runs the files once, in the suite
+setup_sandbox
+decide_ws
+run_decide MODE=record "ALWAYS_RUN_FILES=$AR_FILES"
+assert_decision E3 false full true "--testmon-noselect $(cfg_args)" \
+  "testmon: recording run, whole suite; $LC_NOTE"
+assert_no_always_run E3
+teardown_sandbox
+
+# E4 a full run and a stale record run the files once, in the suite
+setup_sandbox
+decide_ws
+run_decide MODE=full 'REASON=push runs the whole suite' "ALWAYS_RUN_FILES=$AR_FILES"
+assert_decision E4 false full false "" "testmon: whole suite — push runs the whole suite"
+assert_no_always_run E4
+teardown_sandbox
+setup_sandbox
+decide_ws touch .testmondata
+run_decide MODE=select "MATCHED=${DPFX}20261207-1-1" "ALWAYS_RUN_FILES=$AR_FILES"
+assert_decision E4b false full false "" \
+  "testmon: whole suite — record from 20261207 is 9 days old (limit 8)"
+assert_no_always_run E4b
+teardown_sandbox
+
+# E5 no always-run files: a selected run is as before, with both outputs empty
+setup_sandbox
+decide_ws touch .testmondata
+run_decide MODE=select "MATCHED=${DPFX}20261208-1-1" ALWAYS_RUN_FILES=
+assert_decision E5 true partial true "--testmon-forceselect $(cfg_args)" \
+  "testmon: selected run, record from 20261208 (8 days old); $LC_NOTE"
+assert_no_always_run E5
 teardown_sandbox
 
 # U1 an unknown subcommand is refused with the usage line

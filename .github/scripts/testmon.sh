@@ -14,10 +14,14 @@
 # pytest-testmon, and an ALWAYS_RUN line that matches no tracked test file or a matched file
 # the output cannot carry. Run from the workspace root.
 #
-# decide: from MODE, REASON, PREFIX, MATCHED (the restored cache key, empty when none), COVERAGE
-# and RUNNER_TEMP, appends `selected` (true only for a selected run), `selection` (full | partial),
-# `line-coverage` (true | false) and `pytest-args` to $GITHUB_OUTPUT in one write, then one summary
-# line to $GITHUB_STEP_SUMMARY. A record run passes --testmon-noselect; a select run passes
+# decide: from MODE, REASON, PREFIX, MATCHED (the restored cache key, empty when none), COVERAGE,
+# ALWAYS_RUN_FILES (space-separated, default empty) and RUNNER_TEMP, appends `selected` (true only
+# for a selected run), `selection` (full | partial), `line-coverage` (true | false), `pytest-args`,
+# `always-run-args` and `always-run-paths` to $GITHUB_OUTPUT in one write, then one summary line
+# to $GITHUB_STEP_SUMMARY. A selected run with ALWAYS_RUN_FILES adds --ignore=<file> per file to
+# `pytest-args`, sets `always-run-args` (--no-testmon, plus --cov-append and the coverage
+# arguments with COVERAGE=true) and `always-run-paths`, and a second summary line naming them;
+# every other run leaves both outputs empty. A record run passes --testmon-noselect; a select run passes
 # --testmon-forceselect only when MATCHED is a record of PREFIX at most MAX_AGE_DAYS old and
 # .testmondata exists; every other case runs the whole suite with no testmon argument. With
 # COVERAGE=true a record or select run also passes --cov-config (a line-only copy of the
@@ -204,17 +208,17 @@ plan() {
     "$mode" "$(one_line "$reason")" "$prefix" "$key" "$always_run" >>"$GITHUB_OUTPUT"
 }
 
-# emit SELECTED SELECTION LINE_COVERAGE ARGS SUMMARY: the decide outputs in one append, then the
-# summary line.
+# emit SELECTED SELECTION LINE_COVERAGE ARGS ALWAYS_RUN_ARGS ALWAYS_RUN_PATHS SUMMARY: the decide
+# outputs in one append, then the summary line.
 emit() {
-  printf 'selected=%s\nselection=%s\nline-coverage=%s\npytest-args=%s\n' \
-    "$1" "$2" "$3" "$4" >>"$GITHUB_OUTPUT"
-  echo "$5" >>"$GITHUB_STEP_SUMMARY"
+  printf 'selected=%s\nselection=%s\nline-coverage=%s\npytest-args=%s\nalways-run-args=%s\nalways-run-paths=%s\n' \
+    "$1" "$2" "$3" "$4" "$5" "$6" >>"$GITHUB_OUTPUT"
+  echo "$7" >>"$GITHUB_STEP_SUMMARY"
 }
 
 # whole_suite WHY: the decide outcome for a run of every test with no testmon argument.
 whole_suite() {
-  emit false "$SELECTION_FULL" false "" "testmon: whole suite — $1"
+  emit false "$SELECTION_FULL" false "" "" "" "testmon: whole suite — $1"
 }
 
 # derive_config: writes the line-only coverage config under $RUNNER_TEMP; on failure prints one
@@ -250,7 +254,7 @@ decide() {
       if [[ $linecov == true ]] && ! why=$(derive_config); then
         die "testmon: cannot derive a line-only coverage config: $why"
       fi
-      emit false "$SELECTION_FULL" "$linecov" "--testmon-noselect$cfg_args" \
+      emit false "$SELECTION_FULL" "$linecov" "--testmon-noselect$cfg_args" "" "" \
         "testmon: recording run, whole suite$note"
       return
       ;;
@@ -290,8 +294,25 @@ decide() {
     whole_suite "cannot derive a line-only coverage config: $why"
     return
   fi
-  emit true "$SELECTION_PARTIAL" "$linecov" "--testmon-forceselect$cfg_args" \
-    "testmon: selected run, record from $day ($age days old)$note"
+  local -a ar_files
+  local ar_ignore="" ar_args="" ar_paths="" f
+  read -ra ar_files <<<"${ALWAYS_RUN_FILES:-}"
+  if ((${#ar_files[@]} > 0)); then
+    for f in "${ar_files[@]}"; do
+      ar_ignore+=" --ignore=$f"
+    done
+    ar_args=--no-testmon
+    if [[ $linecov == true ]]; then
+      ar_args+=" --cov-append$cfg_args"
+    fi
+    ar_paths=${ar_files[*]}
+  fi
+  emit true "$SELECTION_PARTIAL" "$linecov" "--testmon-forceselect$cfg_args$ar_ignore" \
+    "$ar_args" "$ar_paths" "testmon: selected run, record from $day ($age days old)$note"
+  if ((${#ar_files[@]} > 0)); then
+    echo "testmon: always-run, outside the selection and without testmon (${#ar_files[@]} file(s)): ${ar_paths// /, }" \
+      >>"$GITHUB_STEP_SUMMARY"
+  fi
 }
 
 case ${1:-} in
