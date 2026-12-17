@@ -1,21 +1,29 @@
 #!/usr/bin/env bash
-# check-skip-additive.sh: the skip-if-tested wiring only adds to the three shared workflows.
-# Compares python-test.yml, python-lint.yml and rust-pyo3.yml at the pre-change baseline
-# commit with the working copy:
+# check-skip-additive.sh: the skip-if-tested and testmon wiring only adds to the three
+# shared workflows. Compares python-test.yml, python-lint.yml and rust-pyo3.yml at the
+# pre-change baseline commit with the working copy:
 #   (1) inputs equal the baseline's plus exactly `skip-if-tested`, last, with its fixed
-#       spec; nothing else added, removed or changed
+#       spec; python-test.yml also gains `testmon` and `testmon-data-paths`, each with its
+#       fixed spec, immediately after `native-module`; nothing else added, removed or changed
 #   (2) per job, the step list is the baseline list with the new steps inserted: the
 #       decision steps after the shared-scripts checkout, the record steps last (python-test
 #       re-publishes its reports just before them), and python-lint gains a shared-scripts
 #       checkout after its workspace checkout. Every baseline step equals its baseline copy,
 #       except that a step after `Skip if tested` has its `if` in the guarded form (no `if`
 #       becomes `${{ GUARD }}`; `X` or `${{ X }}` becomes `${{ GUARD && (X) }}`, compared
-#       string-exact); python-test's `Check out the shared scripts` has exactly the widened
-#       `if`; its upload step gains only `id: reports`. python-lint's new checkout is
-#       python-test's baseline one with its own `if`. The new steps' contents are
-#       check-shared-steps.sh's to check; here only their names and positions count.
+#       string-exact); python-test's `Locate this workflow's commit` and `Check out the
+#       shared scripts` have exactly their widened `if`s; its upload step gains only
+#       `id: reports`. python-lint's new checkout is python-test's baseline one with its own
+#       `if`. The skip-if-tested steps' contents are check-shared-steps.sh's to check; here
+#       only their names and positions count. python-test's testmon steps `Testmon plan`,
+#       `Restore testmon data` and `Testmon decide` sit immediately before `pytest`, and
+#       `Save testmon data` immediately after the reports upload; each equals its fixed
+#       mapping key for key, its `if` in the guarded form. python-test's `pytest` is its
+#       guarded baseline plus exactly `env.TESTMON_ARGS` and the testmon argument array in
+#       `run`.
 #   (3) job ids, every job key other than steps, and every workflow-level key other than
-#       on.workflow_call.inputs are unchanged
+#       on.workflow_call.inputs are unchanged, except that python-test.yml's
+#       on.workflow_call.outputs and job `test`'s outputs equal their fixed testmon mappings
 # Every failure line starts with the workflow file name.
 # The next change to any of the three workflows rebaselines BASELINE to its own pre-change
 # commit, or retires this check.
@@ -39,6 +47,7 @@ done
 uvx --from pyyaml==6.0.2 python - "$old" "$REPO_DIR/.github/workflows" <<'PY' || exit 1
 import difflib
 import os
+import re
 import sys
 
 import yaml
@@ -55,8 +64,14 @@ NEW_RECORD = ("Record the tested state", "Upload the tested record")
 REPUBLISH = "Re-publish the PR run's reports"
 SHARED = "Check out the shared scripts"
 UPLOAD = "Upload coverage and pyright reports"
+LOCATE = "Locate this workflow's commit"
+LOCATE_IF = (
+    "${{ inputs.native-package != '' || inputs.native-module != '' || "
+    "inputs.testmon || inputs.testmon-data-paths != '' }}"
+)
 TEST_SHARED_IF = (
     "${{ inputs.native-package != '' || inputs.native-module != '' || "
+    "inputs.testmon || inputs.testmon-data-paths != '' || "
     "(job.workflow_sha != '' && job.workflow_repository != '') }}"
 )
 LINT_SHARED_IF = "${{ job.workflow_sha != '' && job.workflow_repository != '' }}"
@@ -72,6 +87,116 @@ required: false
 type: boolean
 default: true
 """
+)
+
+# python-test.yml's testmon additions, as YAML text parsed the way GitHub reads the workflow.
+TESTMON_INPUTS = yaml.safe_load(
+    """
+testmon:
+  description: >
+    Select tests with pytest-testmon. schedule and workflow_dispatch runs run the
+    whole suite and record; pull_request runs restore the newest record of at most
+    8 days and run only the affected tests. Both measure line coverage only with the
+    coverage floor off; every other event runs as without testmon. Needs
+    pytest-testmon in the locked dev extra.
+  required: false
+  type: boolean
+  default: false
+testmon-data-paths:
+  description: >
+    With testmon, newline-separated globs of non-Python files the tests read; a pull
+    request that changes any of them runs the whole suite. Bash pattern rules: * also
+    matches /.
+  required: false
+  type: string
+  default: ''
+"""
+)
+
+TESTMON_WORKFLOW_OUTPUTS = yaml.safe_load(
+    """
+testmon-selected:
+  description: "'true' when pytest ran a testmon selection (a subset of the tests), else 'false'"
+  value: ${{ jobs.test.outputs.testmon-selected }}
+testmon-line-coverage:
+  description: >
+    'true' when coverage.json is line-only and the floor was not enforced (testmon
+    record and selected runs): skip the floor ratchet. Else 'false'.
+  value: ${{ jobs.test.outputs.testmon-line-coverage }}
+"""
+)
+
+TESTMON_JOB_OUTPUTS = yaml.safe_load(
+    """
+testmon-selected: ${{ steps.testmon-decide.outputs.selected || 'false' }}
+testmon-line-coverage: ${{ steps.testmon-decide.outputs.line-coverage || 'false' }}
+"""
+)
+
+# Each step's `if` here is its unguarded form; the expectation guards it.
+TESTMON_PRE_PYTEST = yaml.safe_load(
+    """
+- name: Testmon plan
+  id: testmon-plan
+  if: ${{ inputs.testmon || inputs.testmon-data-paths != '' }}
+  env:
+    TESTMON: ${{ inputs.testmon }}
+    DATA_PATHS: ${{ inputs.testmon-data-paths }}
+    INPUTS_JSON: ${{ toJSON(inputs) }}
+  run: bash .kayghd-ci/.github/scripts/testmon.sh plan
+
+- name: Restore testmon data
+  id: testmon-restore
+  if: ${{ inputs.testmon && steps.testmon-plan.outputs.mode == 'select' }}
+  uses: actions/cache/restore@v6
+  with:
+    path: .testmondata
+    key: ${{ steps.testmon-plan.outputs.key }}
+    restore-keys: ${{ steps.testmon-plan.outputs.prefix }}
+
+- name: Testmon decide
+  id: testmon-decide
+  if: ${{ inputs.testmon }}
+  env:
+    MODE: ${{ steps.testmon-plan.outputs.mode }}
+    REASON: ${{ steps.testmon-plan.outputs.reason }}
+    PREFIX: ${{ steps.testmon-plan.outputs.prefix }}
+    MATCHED: ${{ steps.testmon-restore.outputs.cache-matched-key }}
+    COVERAGE: ${{ inputs.coverage }}
+  run: bash .kayghd-ci/.github/scripts/testmon.sh decide
+"""
+)
+
+TESTMON_SAVE = yaml.safe_load(
+    """
+- name: Save testmon data
+  if: ${{ success() && inputs.testmon && steps.testmon-plan.outputs.mode == 'record' }}
+  uses: actions/cache/save@v6
+  with:
+    path: .testmondata
+    key: ${{ steps.testmon-plan.outputs.key }}
+"""
+)
+
+PYTEST_ENV_ADDED = yaml.safe_load(
+    """
+TESTMON_ARGS: ${{ steps.testmon-decide.outputs.pytest-args }}
+"""
+)
+
+# (old, new, occurrences in the baseline pytest run) for the pytest run's plain replacements.
+PYTEST_RUN_EDITS = (
+    ("cov_args=()\n", 'cov_args=()\nread -ra tm_args <<<"$TESTMON_ARGS"\n', 1),
+    (
+        '"${cov_args[@]}" ${{ inputs.pytest-args }}',
+        '"${cov_args[@]}" "${tm_args[@]}" ${{ inputs.pytest-args }}',
+        2,
+    ),
+)
+FLOOR_COMMENT = "# which pytest-cov enforces; the workflow never passes its own."
+FLOOR_COMMENT_NEW = (
+    "# which pytest-cov enforces; the workflow passes none of its own,",
+    "# except --cov-fail-under=0 on a testmon run.",
 )
 
 failures = []
@@ -169,15 +294,47 @@ def split_at(wf, job, steps, name):
     return steps[:i], steps[i:]
 
 
+def expected_pytest(step):
+    """The guarded baseline pytest step with the testmon edits, or None when its run drifted."""
+    run = step.get("run")
+    if not isinstance(run, str):
+        return None
+    comment = re.compile(rf"^( *){re.escape(FLOOR_COMMENT)}$", re.M)
+    counts = [run.count(a) for a, _, _ in PYTEST_RUN_EDITS] + [run.count(FLOOR_COMMENT)]
+    if counts != [n for _, _, n in PYTEST_RUN_EDITS] + [1] or len(comment.findall(run)) != 1:
+        return None
+    for a, b, _ in PYTEST_RUN_EDITS:
+        run = run.replace(a, b)
+    run = comment.sub(lambda m: "\n".join(m.group(1) + line for line in FLOOR_COMMENT_NEW), run)
+    want = dict(step)
+    want["env"] = {**(step.get("env") or {}), **PYTEST_ENV_ADDED}
+    want["run"] = run
+    return want
+
+
 def expect_python_test(wf, job, steps, test_steps):
     head, rest = split_at(wf, job, steps, SHARED)
-    head = [(label(s), with_if(s, TEST_SHARED_IF) if label(s) == SHARED else s) for s in head]
+    head_ifs = {LOCATE: LOCATE_IF, SHARED: TEST_SHARED_IF}
+    head = [(label(s), with_if(s, head_ifs[label(s)]) if label(s) in head_ifs else s) for s in head]
+    names = [label(s) for s in rest]
+    for name in ("pytest", UPLOAD):
+        if name not in names:
+            fail(wf, 2, f"job {job}: baseline has no step {name!r}")
     body = []
     for name, s in guard_all(rest):
+        if name == "pytest":
+            body += guard_all(TESTMON_PRE_PYTEST)
+            want = expected_pytest(s)
+            if want is None:
+                fail(wf, 2, f"job {job}: baseline pytest run drifted")
+            else:
+                s = want
         if name == UPLOAD:
             s = dict(s)
             s["id"] = "reports"
         body.append((name, s))
+        if name == UPLOAD:
+            body += guard_all(TESTMON_SAVE)
     return head + new_steps(NEW_DECISION) + body + new_steps((REPUBLISH,) + NEW_RECORD)
 
 
@@ -208,13 +365,23 @@ EXPECT = {
 
 def check_inputs(wf, old_wc, new_wc):
     old_in, new_in = old_wc.get("inputs") or {}, new_wc.get("inputs") or {}
+    allowed = TESTMON_INPUTS if wf == "python-test.yml" else {}
     for key, spec in old_in.items():
         if key not in new_in:
             fail(wf, 1, f"input {key!r} removed")
         elif new_in[key] != spec:
             fail(wf, 1, f"input {key!r} changed: {spec!r} -> {new_in[key]!r}")
-    for key in [k for k in new_in if k not in old_in and k != "skip-if-tested"]:
+    for key in [k for k in new_in if k not in old_in and k not in allowed and k != "skip-if-tested"]:
         fail(wf, 1, f"input {key!r} added")
+    names = list(new_in)
+    for offset, (key, spec) in enumerate(allowed.items(), 1):
+        if key not in new_in:
+            fail(wf, 1, f"input {key!r} missing")
+            continue
+        if new_in[key] != spec:
+            fail(wf, 1, f"input {key!r} is {new_in[key]!r}, expected {spec!r}")
+        if "native-module" in names and names.index(key) != names.index("native-module") + offset:
+            fail(wf, 1, f"input {key!r} is not {offset} after 'native-module': inputs are {names}")
     if "skip-if-tested" not in new_in:
         fail(wf, 1, "input 'skip-if-tested' missing")
         return
@@ -238,7 +405,22 @@ def check_workflow_keys(wf, old_doc, new_doc, old_wc, new_wc):
         changed(wf, "on.", without(old_on, "workflow_call"), without(new_on, "workflow_call"))
     elif old_on != new_on:
         fail(wf, 3, "workflow key on changed")
-    changed(wf, "on.workflow_call.", without(old_wc, "inputs"), without(new_wc, "inputs"))
+    if wf != "python-test.yml":
+        changed(wf, "on.workflow_call.", without(old_wc, "inputs"), without(new_wc, "inputs"))
+        return
+    changed(
+        wf,
+        "on.workflow_call.",
+        without(old_wc, "inputs", "outputs"),
+        without(new_wc, "inputs", "outputs"),
+    )
+    if new_wc.get("outputs") != TESTMON_WORKFLOW_OUTPUTS:
+        fail(
+            wf,
+            3,
+            f"on.workflow_call.outputs: expected {TESTMON_WORKFLOW_OUTPUTS!r}, "
+            f"got {new_wc.get('outputs')!r}",
+        )
 
 
 def check_jobs(wf, old_doc, new_doc, test_steps):
@@ -248,9 +430,13 @@ def check_jobs(wf, old_doc, new_doc, test_steps):
         fail(wf, 3, f"job ids: old {list(old_jobs)}, new {list(new_jobs)}, expected {list(expect)}")
     for job, build in expect.items():
         old_job, new_job = old_jobs.get(job) or {}, new_jobs.get(job) or {}
-        for key in sorted((set(old_job) | set(new_job)) - {"steps"}):
+        added = {"outputs": TESTMON_JOB_OUTPUTS} if (wf, job) == ("python-test.yml", "test") else {}
+        for key in sorted((set(old_job) | set(new_job)) - {"steps"} - set(added)):
             if old_job.get(key) != new_job.get(key):
                 fail(wf, 3, f"job {job} key {key!r} changed: {old_job.get(key)!r} -> {new_job.get(key)!r}")
+        for key, value in added.items():
+            if new_job.get(key) != value:
+                fail(wf, 3, f"job {job} key {key!r}: expected {value!r}, got {new_job.get(key)!r}")
         old_steps, got_steps = old_job.get("steps") or [], new_job.get("steps") or []
         if not all(isinstance(s, dict) for s in old_steps + got_steps):
             fail(wf, 2, f"job {job}: a step is not a mapping")

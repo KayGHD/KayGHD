@@ -105,6 +105,24 @@ on:
         required: false
         type: string
         default: ''
+      testmon:
+        description: >
+          Select tests with pytest-testmon. schedule and workflow_dispatch runs run the
+          whole suite and record; pull_request runs restore the newest record of at most
+          8 days and run only the affected tests. Both measure line coverage only with the
+          coverage floor off; every other event runs as without testmon. Needs
+          pytest-testmon in the locked dev extra.
+        required: false
+        type: boolean
+        default: false
+      testmon-data-paths:
+        description: >
+          With testmon, newline-separated globs of non-Python files the tests read; a pull
+          request that changes any of them runs the whole suite. Bash pattern rules: * also
+          matches /.
+        required: false
+        type: string
+        default: ''
       skip-if-tested:
         description: >
           On a push to the default branch, skip this job when a green pull_request run of the
@@ -115,6 +133,15 @@ on:
         required: false
         type: boolean
         default: true
+    outputs:
+      testmon-selected:
+        description: "'true' when pytest ran a testmon selection (a subset of the tests), else 'false'"
+        value: ${{ jobs.test.outputs.testmon-selected }}
+      testmon-line-coverage:
+        description: >
+          'true' when coverage.json is line-only and the floor was not enforced (testmon
+          record and selected runs): skip the floor ratchet. Else 'false'.
+        value: ${{ jobs.test.outputs.testmon-line-coverage }}
     secrets:
       CI_APP_ID:
         required: false
@@ -125,6 +152,9 @@ jobs:
   test:
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    outputs:
+      testmon-selected: ${{ steps.testmon-decide.outputs.selected || 'false' }}
+      testmon-line-coverage: ${{ steps.testmon-decide.outputs.line-coverage || 'false' }}
     env:
       # Pin the interpreter: on a self-hosted runner the managed-Python store is
       # shared by every job of the runner's user.
@@ -170,7 +200,7 @@ jobs:
       # ref the caller pinned. An empty or malformed value fails here, before any
       # checkout of the wrong revision.
       - name: Locate this workflow's commit
-        if: ${{ inputs.native-package != '' || inputs.native-module != '' }}
+        if: ${{ inputs.native-package != '' || inputs.native-module != '' || inputs.testmon || inputs.testmon-data-paths != '' }}
         env:
           WF_REPO: ${{ job.workflow_repository }}
           WF_SHA: ${{ job.workflow_sha }}
@@ -182,7 +212,7 @@ jobs:
           echo "shared scripts: $WF_REPO@$WF_SHA"
 
       - name: Check out the shared scripts
-        if: ${{ inputs.native-package != '' || inputs.native-module != '' || (job.workflow_sha != '' && job.workflow_repository != '') }}
+        if: ${{ inputs.native-package != '' || inputs.native-module != '' || inputs.testmon || inputs.testmon-data-paths != '' || (job.workflow_sha != '' && job.workflow_repository != '') }}
         uses: actions/checkout@v7
         with:
           repository: ${{ job.workflow_repository }}
@@ -390,26 +420,60 @@ jobs:
           echo "$line"
           echo "$line" >> "$GITHUB_STEP_SUMMARY"
 
+      # Decides record / select / full for this event; fails on testmon-data-paths
+      # without testmon and when pytest-testmon is not in the job venv.
+      - name: Testmon plan
+        id: testmon-plan
+        if: ${{ steps.tested.outputs.skip != 'true' && (inputs.testmon || inputs.testmon-data-paths != '') }}
+        env:
+          TESTMON: ${{ inputs.testmon }}
+          DATA_PATHS: ${{ inputs.testmon-data-paths }}
+          INPUTS_JSON: ${{ toJSON(inputs) }}
+        run: bash .kayghd-ci/.github/scripts/testmon.sh plan
+
+      - name: Restore testmon data
+        id: testmon-restore
+        if: ${{ steps.tested.outputs.skip != 'true' && (inputs.testmon && steps.testmon-plan.outputs.mode == 'select') }}
+        uses: actions/cache/restore@v6
+        with:
+          path: .testmondata
+          key: ${{ steps.testmon-plan.outputs.key }}
+          restore-keys: ${{ steps.testmon-plan.outputs.prefix }}
+
+      - name: Testmon decide
+        id: testmon-decide
+        if: ${{ steps.tested.outputs.skip != 'true' && (inputs.testmon) }}
+        env:
+          MODE: ${{ steps.testmon-plan.outputs.mode }}
+          REASON: ${{ steps.testmon-plan.outputs.reason }}
+          PREFIX: ${{ steps.testmon-plan.outputs.prefix }}
+          MATCHED: ${{ steps.testmon-restore.outputs.cache-matched-key }}
+          COVERAGE: ${{ inputs.coverage }}
+        run: bash .kayghd-ci/.github/scripts/testmon.sh decide
+
       - name: pytest
         if: ${{ steps.tested.outputs.skip != 'true' }}
         env:
+          TESTMON_ARGS: ${{ steps.testmon-decide.outputs.pytest-args }}
           COVERAGE: ${{ inputs.coverage }}
           GPU_LOCK: ${{ inputs.gpu-lock }}
           WAIT_MIN: ${{ inputs.gpu-lock-wait-minutes }}
           VRAM_MB: ${{ inputs.gpu-lock-vram-mb }}
         run: |
           cov_args=()
+          read -ra tm_args <<<"$TESTMON_ARGS"
           if [[ "$COVERAGE" == true ]]; then
             if ! .venv/bin/python -c 'import pytest_cov' 2>/dev/null; then
               echo "::error::pytest-cov is not installed in the job venv: add pytest-cov to [project.optional-dependencies] dev and re-lock"
               exit 1
             fi
             # The floor is the repo's own [tool.coverage.report] fail_under,
-            # which pytest-cov enforces; the workflow never passes its own.
+            # which pytest-cov enforces; the workflow passes none of its own,
+            # except --cov-fail-under=0 on a testmon run.
             cov_args=(--cov --cov-report=json:coverage.json --cov-report=term-missing:skip-covered)
           fi
           if [[ "$GPU_LOCK" != true ]]; then
-            .venv/bin/pytest "${cov_args[@]}" ${{ inputs.pytest-args }}
+            .venv/bin/pytest "${cov_args[@]}" "${tm_args[@]}" ${{ inputs.pytest-args }}
             exit
           fi
           # The host GPU lock (/tmp/gpu-queue.lock), shared with every other GPU user on the
@@ -482,7 +546,7 @@ jobs:
           GPU_LOCK_MARKER="$marker" env --default-signal=INT,QUIT "$Q" run "${q_opts[@]}" -- \
             env "GPU_LOCK_JOB=$GITHUB_REPOSITORY/$GITHUB_JOB" sh -c \
             ': >"$GPU_LOCK_MARKER"; nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader; exec "$@"' sh \
-            .venv/bin/pytest "${cov_args[@]}" ${{ inputs.pytest-args }} 0<&0 &
+            .venv/bin/pytest "${cov_args[@]}" "${tm_args[@]}" ${{ inputs.pytest-args }} 0<&0 &
           qpid=$!
           trap 'stop 143' TERM
           trap 'stop 130' INT
@@ -537,6 +601,13 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+      - name: Save testmon data
+        if: ${{ steps.tested.outputs.skip != 'true' && (success() && inputs.testmon && steps.testmon-plan.outputs.mode == 'record') }}
+        uses: actions/cache/save@v6
+        with:
+          path: .testmondata
+          key: ${{ steps.testmon-plan.outputs.key }}
+
       - name: Re-publish the PR run's reports
         if: ${{ steps.tested.outputs.skip == 'true' && steps.tested.outputs.reports-dir != '' }}
         uses: actions/upload-artifact@v7
@@ -547,6 +618,7 @@ jobs:
           if-no-files-found: error
 
       - name: Record the tested state
+        id: tested-record
         if: ${{ success() && github.event_name == 'pull_request' }}
         continue-on-error: true
         env:
@@ -560,14 +632,15 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GH_TOKEN: ${{ github.token }}
           REPORTS_ID: ${{ steps.reports.outputs.artifact-id }}
+          SELECTION: ${{ steps.testmon-decide.outputs.selection || 'full' }}
         run: bash .kayghd-ci/.github/scripts/skip-if-tested.sh record
 
       - name: Upload the tested record
-        if: ${{ success() && github.event_name == 'pull_request' && steps.tested-find.outputs.record-name != '' }}
+        if: ${{ success() && github.event_name == 'pull_request' && steps.tested-record.outputs.record-name != '' }}
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.tested-find.outputs.record-name }}
+          name: ${{ steps.tested-record.outputs.record-name }}
           path: ${{ runner.temp }}/kayghd-tested/out/kayghd-tested.json
           retention-days: 14
           overwrite: true

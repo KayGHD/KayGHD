@@ -108,11 +108,6 @@ run_find() {
   run_capture bash "$SCRIPT" find
 }
 
-# out_value NAME: the value of the last NAME=... line of $GITHUB_OUTPUT.
-out_value() {
-  sed -n "s/^$1=//p" "$GITHUB_OUTPUT" | tail -n 1
-}
-
 # run_decide [NAME=VALUE...]: runs `decide` with the outputs of the last `find` (in
 # $GITHUB_OUTPUT) under the env names the workflow step gives them, FIND_OUTCOME and
 # DOWNLOAD_OUTCOME `success`, each overridden by a NAME=VALUE argument; then a fresh
@@ -247,6 +242,14 @@ export TESTED_MATRIX='{"python-version":"3.12"}'
 n2=$(record_name)
 [[ -n "$n1" && -n "$n2" ]] || fail "K7 empty name [$n1] [$n2]"
 [[ "$n1" != "$n2" ]] || fail "K7 names equal"
+teardown_case
+
+# K8 find keys on a full selection whatever SELECTION holds
+baseline
+k=$(record_name)
+SELECTION=partial run_find
+assert_eq "$k" "$(out_value record-name)" "K8 record-name"
+assert_contains "$(<"$RUNNER_TEMP/kayghd-tested/preimage.json")" '"selection":"full"' "K8 preimage"
 teardown_case
 
 # T1 a PATH without jq: no key, R-tool naming jq
@@ -511,6 +514,45 @@ assert_eq '"123"' "$(jq -c .reports_artifact_id "$rec_file")" "R1 reports id"
 unset REPORTS_ID
 rec_file=$(make_record)
 assert_eq '""' "$(jq -c .reports_artifact_id "$rec_file")" "R1 empty reports id"
+teardown_case
+
+# R2 SELECTION=partial records a partial preimage under a name of its own
+baseline
+run_find
+make_record >/dev/null
+full_name=$(out_value record-name)
+rec_file=$(SELECTION=partial make_record)
+assert_eq partial "$(jq -r .preimage.selection "$rec_file")" "R2 selection"
+r2=$(out_value record-name)
+[[ "$r2" =~ ^kayghd-tested-[0-9a-f]{64}$ ]] || fail "R2 record-name [$r2]"
+[[ "$r2" != "$full_name" ]] || fail "R2 record-name equals the full one [$r2]"
+teardown_case
+
+# R3 any other SELECTION value records a full preimage
+baseline
+run_find
+rec_file=$(SELECTION=bogus make_record)
+assert_eq full "$(jq -r .preimage.selection "$rec_file")" "R3 selection"
+teardown_case
+
+# R4 SELECTION unset or empty: the record is full and named as `find` names it
+baseline
+k=$(record_name)
+rec_file=$(make_record)
+assert_eq "$k" "$(out_value record-name)" "R4 unset record-name"
+assert_eq full "$(jq -r .preimage.selection "$rec_file")" "R4 unset selection"
+rec_file=$(SELECTION='' make_record)
+assert_eq "$k" "$(out_value record-name)" "R4 empty record-name"
+assert_eq full "$(jq -r .preimage.selection "$rec_file")" "R4 empty selection"
+teardown_case
+
+# R5 a failed record outputs no record-name
+baseline
+: >"$GITHUB_OUTPUT"
+WF_SHA='' run_capture bash "$SCRIPT" record
+[[ "$RC" != 0 ]] || fail "R5 exit [$RC]"
+assert_eq 0 "$(grep -c '^record-name=' "$GITHUB_OUTPUT")" "R5 no record-name"
+assert_contains "$OUT" "skip-if-tested: cannot record: job.workflow_sha is empty" "R5 cause"
 teardown_case
 
 # matched_case: push_case whose `find` matches a pull_request run with a `reports` artifact

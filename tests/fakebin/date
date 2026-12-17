@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Fake date: exactly `-u +%Y%m%d` prints $FAKE_TODAY when set; anything else goes to the real date.
+if [[ $# -eq 2 && "$1" == "-u" && "$2" == "+%Y%m%d" && -n "${FAKE_TODAY:-}" ]]; then
+  echo "$FAKE_TODAY"
+  exit 0
+fi
+exec /usr/bin/date "$@"

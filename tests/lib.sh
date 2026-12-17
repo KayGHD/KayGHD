@@ -21,11 +21,13 @@ setup_sandbox() {
   export GITHUB_ENV="$SANDBOX/github-env"
   export GITHUB_PATH="$SANDBOX/github-path"
   export GITHUB_OUTPUT="$SANDBOX/github-output"
+  export GITHUB_STEP_SUMMARY="$SANDBOX/step-summary"
   export RUNNER_TEMP="$SANDBOX/runner-temp"
   : >"$CALLS_LOG"
   : >"$GITHUB_ENV"
   : >"$GITHUB_PATH"
   : >"$GITHUB_OUTPUT"
+  : >"$GITHUB_STEP_SUMMARY"
   export PATH="$TESTS_DIR/fakebin:$ORIG_PATH"
   # a fresh sandbox scripts no fake: clear every FAKE_* left by a previous case
   unset "${!FAKE_@}"
@@ -65,6 +67,32 @@ assert_call_line() {
 run_capture() {
   OUT=$("$@" 2>&1)
   RC=$?
+}
+
+# out_value NAME: the value of the last NAME=... line of $GITHUB_OUTPUT.
+out_value() {
+  sed -n "s/^$1=//p" "$GITHUB_OUTPUT" | tail -n 1
+}
+
+# extract_run WORKFLOW STEP_NAME DEST: writes the run body of job test's step STEP_NAME in
+# WORKFLOW to DEST; fails when no step has that name.
+extract_run() {
+  uvx --from pyyaml==6.0.2 python - "$1" "$2" "$3" <<'PY'
+import sys
+
+import yaml
+
+path, name, dest = sys.argv[1:4]
+with open(path, encoding="utf-8") as f:
+    steps = yaml.safe_load(f)["jobs"]["test"]["steps"]
+for step in steps:
+    if step.get("name") == name:
+        with open(dest, "w", encoding="utf-8") as out:
+            out.write(step["run"])
+        sys.exit(0)
+print(f"no step named {name!r}", file=sys.stderr)
+sys.exit(1)
+PY
 }
 
 finish() {
