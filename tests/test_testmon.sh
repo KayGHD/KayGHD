@@ -189,6 +189,16 @@ assert_eq full "$(out mode)" "P7d mode"
 assert_contains "$(out reason)" ".coveragerc" "P7d reason"
 teardown_sandbox
 
+# P7e a Rust source forces a full run: testmon cannot see compiled code
+setup_sandbox
+mk_venv_stub
+mk_pr_repo add_file src/lib.rs
+run_plan
+assert_eq 0 "$RC" "P7e exit"
+assert_eq full "$(out mode)" "P7e mode"
+assert_eq "src/lib.rs matches built-in force-full pattern *.rs" "$(out reason)" "P7e reason"
+teardown_sandbox
+
 # P8 a source-only change selects
 setup_sandbox
 mk_venv_stub

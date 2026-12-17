@@ -30,12 +30,13 @@ SELECTION_FULL=full
 SELECTION_PARTIAL=partial
 # Cache-key format version: bump it when the recorded data stops being comparable.
 FORMAT=v1
-# Changes testmon cannot see (test configuration, collection-time hooks) or that make it
-# re-run every test (the lock): a pull request touching one runs the whole suite. Bash
-# patterns, `*` also matches `/`.
+# Changes testmon cannot see (test configuration, collection-time hooks, compiled Rust sources
+# and their manifests: testmon fingerprints Python files only, so a change to code built into an
+# extension module is invisible to it) or that make it re-run every test (the lock): a pull
+# request touching one runs the whole suite. Bash patterns, `*` also matches `/`.
 FORCE_FULL_BUILTIN=(
   pyproject.toml '*/pyproject.toml' pytest.ini tox.ini setup.cfg .coveragerc uv.lock
-  conftest.py '*/conftest.py'
+  conftest.py '*/conftest.py' '*.rs' Cargo.toml '*/Cargo.toml' Cargo.lock
 )
 
 die() {

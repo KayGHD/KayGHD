@@ -165,7 +165,7 @@ The 8-day rule: a record older than 8 days is not used, and the run is a whole-s
 
 A dependency change that lands on the default branch after the newest record makes testmon re-run every test, while the run still reports a selection (`testmon-selected == 'true'`, line coverage only, floor off), until the next scheduled record. This errs on the side of running more tests.
 
-Force-full rules: the whole suite runs when the pull request changes a path matching a `testmon-data-paths` glob or one of the built-in patterns `pyproject.toml`, `*/pyproject.toml`, `pytest.ini`, `tox.ini`, `setup.cfg`, `.coveragerc`, `uv.lock`, `conftest.py` and `*/conftest.py`. Patterns follow bash rules: `*` also matches `/`, so `tests/fixtures/*` covers every depth below it. A pull request whose changed-file list cannot be read is also a whole-suite run.
+Force-full rules: the whole suite runs when the pull request changes a path matching a `testmon-data-paths` glob or one of the built-in patterns `pyproject.toml`, `*/pyproject.toml`, `pytest.ini`, `tox.ini`, `setup.cfg`, `.coveragerc`, `uv.lock`, `conftest.py`, `*/conftest.py`, `*.rs`, `Cargo.toml`, `*/Cargo.toml` and `Cargo.lock` (testmon fingerprints Python files only, so it cannot see a change to compiled Rust sources). Patterns follow bash rules: `*` also matches `/`, so `tests/fixtures/*` covers every depth below it. A pull request whose changed-file list cannot be read is also a whole-suite run.
 
 A `-k` expression or a `file.py::test` node id in `pytest-args` combines with the selection by intersection: only a test that both is affected and matches runs.
 
