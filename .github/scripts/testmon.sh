@@ -64,12 +64,28 @@ trim() {
   echo "${s%"${s##*[![:space:]]}"}"
 }
 
+# list_lines TEXT: the non-blank lines of TEXT, each trimmed, one per line.
+list_lines() {
+  local line
+  while IFS= read -r line; do
+    line=$(trim "$line")
+    if [[ -n $line ]]; then
+      printf '%s\n' "$line"
+    fi
+  done <<<"$1"
+}
+
+# is_test_file PATH: whether PATH's basename is test_*.py or *_test.py.
+is_test_file() {
+  [[ ${1##*/} == test_*.py || ${1##*/} == *_test.py ]]
+}
+
 # force_full_reason DATA_PATHS: for the pull request at HEAD (a merge whose first parent is
 # the base), prints why the whole suite must run, or nothing when selection is safe. Never
 # fails: a fetch or diff error is itself a reason. DATA_PATHS is newline-separated globs.
 force_full_reason() {
-  local tmp err path glob line kind i
-  local -a changed=() globs=() kinds=()
+  local tmp err path glob i
+  local -a changed=() globs=() kinds=() data_globs=()
   tmp=$(mktemp -d)
   if ! {
     git rev-parse -q --verify 'HEAD^1' >/dev/null 2>&1 ||
@@ -84,10 +100,11 @@ force_full_reason() {
   mapfile -d '' -t changed <"$tmp/files"
   rm -rf "$tmp"
 
-  while IFS= read -r line; do
-    line=$(trim "$line")
-    [[ -n $line ]] && globs+=("$line") && kinds+=("testmon data path")
-  done <<<"$1"
+  mapfile -t data_globs < <(list_lines "$1")
+  for glob in "${data_globs[@]}"; do
+    globs+=("$glob")
+    kinds+=("testmon data path")
+  done
   for glob in "${FORCE_FULL_BUILTIN[@]}"; do
     globs+=("$glob")
     kinds+=("built-in force-full pattern")
@@ -95,11 +112,11 @@ force_full_reason() {
 
   # first match wins: data paths before built-ins, changed files in git order
   for i in "${!globs[@]}"; do
-    glob=${globs[i]} kind=${kinds[i]}
+    glob=${globs[i]}
     for path in "${changed[@]}"; do
       # shellcheck disable=SC2053  # the right-hand side is a pattern on purpose
       if [[ $path == $glob ]]; then
-        echo "$path matches $kind $glob"
+        echo "$path matches ${kinds[i]} $glob"
         return
       fi
     done
@@ -115,14 +132,9 @@ force_full_reason() {
 # call it in $(...): die must end the script.
 resolve_always_run() {
   local line tmp err f i matched
-  local -a lines=() tracked=() tests=() picked=() files=()
+  local -a lines=() tracked=() picked=()
   always_run=
-  while IFS= read -r line; do
-    line=$(trim "$line")
-    if [[ -n $line ]]; then
-      lines+=("${line%/}")
-    fi
-  done <<<"${ALWAYS_RUN:-}"
+  mapfile -t lines < <(list_lines "${ALWAYS_RUN:-}")
   ((${#lines[@]} > 0)) || return 0
 
   tmp=$(mktemp)
@@ -132,17 +144,14 @@ resolve_always_run() {
   fi
   mapfile -d '' -t tracked <"$tmp"
   rm -f "$tmp"
-  for f in "${tracked[@]}"; do
-    if [[ ${f##*/} == test_*.py || ${f##*/} == *_test.py ]]; then
-      tests+=("$f")
-    fi
-  done
 
   for line in "${lines[@]}"; do
+    line=${line%/}
     matched=false
-    for i in "${!tests[@]}"; do
+    for i in "${!tracked[@]}"; do
+      f=${tracked[i]}
       # shellcheck disable=SC2053  # the right-hand side is a pattern on purpose
-      if [[ ${tests[i]} == $line || ${tests[i]} == $line/* ]]; then
+      if is_test_file "$f" && [[ $f == $line || $f == $line/* ]]; then
         picked[i]=1
         matched=true
       fi
@@ -154,16 +163,15 @@ resolve_always_run() {
 
   # the indices of a sparse array come in ascending order: git order
   for i in "${!picked[@]}"; do
-    f=${tests[i]}
+    f=${tracked[i]}
     if [[ $f == *[[:space:]]* ]]; then
       die "testmon-always-run: $f contains whitespace"
     fi
     if [[ $f == -* ]]; then
       die "testmon-always-run: $f starts with -"
     fi
-    files+=("$f")
+    always_run+="${always_run:+ }$f"
   done
-  always_run=${files[*]}
 }
 
 plan() {

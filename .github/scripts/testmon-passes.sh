@@ -43,7 +43,7 @@ usage() {
   exit 1
 }
 
-# run_pass K WORD...: logs and runs pass K with WORD... and sets rc to its exit status.
+# run_pass K WORD...: logs and runs pass K with WORD...; returns its exit status.
 run_pass() {
   local k=$1
   shift
@@ -54,16 +54,16 @@ run_pass() {
   printf '\n'
   env --default-signal=INT,QUIT .venv/bin/pytest "$@" 0<&0 &
   pid=$!
-  rc=0
+  local rc=0
   wait "$pid" || rc=$?
   pid=
+  return "$rc"
 }
 
 [[ "${1-}" =~ ^[0-9]+$ ]] || usage
 n=$((10#$1))
 shift
 (($# >= n)) || usage
-[[ -n "${ALWAYS_RUN_PATHS:-}" ]] || usage
 
 cov_words=("${@:1:n}")
 caller_words=("${@:n+1}")
@@ -72,16 +72,16 @@ read -ra ar_args <<<"${ALWAYS_RUN_ARGS:-}"
 read -ra ar_paths <<<"${ALWAYS_RUN_PATHS:-}"
 ((${#ar_paths[@]} > 0)) || usage
 
-run_pass 1 "${cov_words[@]}" "${tm_words[@]}" "${caller_words[@]}"
-rc1=$rc
+rc1=0
+run_pass 1 "${cov_words[@]}" "${tm_words[@]}" "${caller_words[@]}" || rc1=$?
 eff1=$rc1
 if ((rc1 == 5)); then
   echo "testmon: pass 1 selected no tests; the always-run pass decides"
   eff1=0
 fi
 
-run_pass 2 "${cov_words[@]}" "${ar_args[@]}" "${caller_words[@]}" "${ar_paths[@]}"
-rc2=$rc
+rc2=0
+run_pass 2 "${cov_words[@]}" "${ar_args[@]}" "${caller_words[@]}" "${ar_paths[@]}" || rc2=$?
 if ((rc2 == 5)); then
   echo "::error::testmon-always-run: the always-run pass collected no tests; its files hold no test that the caller's -m and -k select"
 fi
