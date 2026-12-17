@@ -1,12 +1,12 @@
 ---
 Date: 2026-12-16
-Last revised: 2026-12-16 (spec review r1)
-Status: Plan-ready
+Last revised: 2026-12-16 (Q-D line-only coverage; reconcile with merged #20 at 841d844)
+Status: Draft for review (amended for Q-D and the #20 reconcile; was Plan-ready)
 Branch: feat/21-testmon-selection
 Roadmap: KayGHD/KayGHD#21 (companion: #20, skip the post-merge run)
-Effort: about 2.5 days (see §8)
-Depends on: nothing in code; #20 merges first and this branch re-merges over it (§4.9); caller verification needs a marginalia scratch branch (§5.3)
-Origin: issue #21, research brief, questions Q-A/Q-B/Q-C and orchestrator rulings (scratch dir `~/.local/state/kayghd-orchestration/KayGHD/21/`)
+Effort: about 2.5 days, plus about 1.5 days for the Q-D amendment and the #20 reconcile (see §8)
+Depends on: #20, merged as `841d844` on `main`; this branch merges `origin/main` in and reconciles per §4.9; caller verification needs a marginalia scratch branch (§5.3)
+Origin: issue #21, research brief, questions Q-A/Q-B/Q-C/Q-D and orchestrator rulings (scratch dir `~/.local/state/kayghd-orchestration/KayGHD/21/`)
 closes: ["#21"]
 ---
 
@@ -18,18 +18,27 @@ closes: ["#21"]
 `test` job does one of three things, decided by the triggering event:
 
 - **Record** (`schedule`, `workflow_dispatch`): run the whole suite with
-  `--testmon-noselect` from an empty testmon database, keep every gate (coverage floor
-  included), and on success save `.testmondata` to the Actions cache under a key that carries
-  the date.
+  `--testmon-noselect` from an empty testmon database, measuring line coverage only with the
+  floor off (§4.5), and on success save `.testmondata` to the Actions cache under a key that
+  carries the date.
 - **Select** (`pull_request`): restore the newest recorded database for the same inputs. If one
   exists, is at most 8 days old, and the PR touches no force-full path, run pytest with
   `--testmon-forceselect`, so only the affected tests that also match the caller's `-m` run.
-  The run keeps diff coverage, drops the coverage floor (`--cov-fail-under=0`) and reports
-  itself as selected. Otherwise run the full suite exactly as today.
+  The run measures line coverage only, so diff coverage counts changed statements without
+  branch arcs. It drops the coverage floor (`--cov-fail-under=0`) and reports itself as
+  selected. Otherwise run the full suite exactly as today.
 - **Full** (every other event, `push` included): run exactly as today with no testmon flags.
 
-The workflow exposes a `workflow_call` output `testmon-selected` (`true` or `false`) so the
-caller's `coverage-gates` job can skip its ratchet on a selected run. It also exposes a step
+pytest-testmon refuses to run beside branch coverage (§3.3), and every candidate caller sets
+`branch = true`. So every run that passes a testmon flag, record or select, gets a derived
+coverage config: the repo's `[tool.coverage]` with `run.branch = false`, written under
+`$RUNNER_TEMP` (§4.3a). Push runs and every other whole-suite run pass no testmon flag. They
+keep branch coverage and the floor.
+
+The workflow exposes two `workflow_call` outputs, each `true` or `false`. `testmon-selected`
+says a testmon selection ran (a subset of tests). `testmon-line-coverage` says the report is
+line-only and the floor was not enforced, which is true on record and selected runs. The
+caller's `coverage-gates` job skips its ratchet when `testmon-line-coverage` is `true`. It also exposes a step
 output `selection` (`full` or `partial`), which #20's tested-tree record reads after the
 re-merge. A second new input, `testmon-data-paths`, takes a newline-separated list of globs; a
 PR that touches any of them runs the full suite. A caller that sets neither input runs exactly
@@ -119,7 +128,24 @@ at `5bf399f` (`main`, also `v2`).
   `test.yml:37`: `-m "not integration and not slow" -rA -n 8 --ci-tmp-data-dir`).
   `--testmon-forceselect` help: "select only tests affected by changes and satisfying pytest
   selectors at the same time" (`pytest_testmon.py:76-83`).
-- With pytest-cov's plugin present, collection stays on (`configure.py:53-54`).
+- With pytest-cov's plugin present, testmon's collection stays on (`configure.py:53-54`).
+  However, testmon refuses to run beside pytest-cov when branch coverage is on. When it joins
+  the coverage stack it raises `TestmonException("testmon doesn't support simultaneous run with
+  pytest-cov when branch coverage is on. Please disable branch coverage.")` if
+  `cov.config.branch` is set (`testmon_core.py:916-920`; still present at `:1003` in 2.4.3b4,
+  the newest release, per `questions.md` Q-D). The first version of this spec missed this.
+  Caller verification hit it: marginalia run 49768525094, pytest exit 3, `INTERNALERROR>
+  testmon.testmon_core.TestmonException` (`verify-steps.md` step 2). The candidate callers
+  that set `[tool.coverage.run] branch = true` are marginalia, penstock, parsim, plant-peeper,
+  memory-arc-mcp and governalia (tracker, Q-D). Spike (this session, a probe project under
+  `/tmp/t21cov`; coverage 7.18.0, pytest-cov 7.1.0, pytest-testmon 2.4.2):
+  - with `branch = true`, `pytest --cov --testmon-noselect` ends in that `INTERNALERROR`;
+  - with a derived config (`--cov-config=<dir outside the project>/coverage.toml`, branch
+    false), the run completes with `3 passed`, and `.testmondata` is written;
+  - a following `--testmon-forceselect` run after a one-line change gives `1 passed, 2
+    deselected`.
+  This probe tests the tool's mechanism, not a measurement of any corpus. The real-suite check
+  is §5.3 V1/V2.
 - The database path is `$TESTMON_DATAFILE`, else `.testmondata` relative to the working
   directory (`testmon_core.py:58,63-64`). SQLite with `journal_mode = WAL` (`db.py:95`); the
   connection is closed at session end (`pytest_testmon.py:470,478`).
@@ -201,6 +227,42 @@ packaging ("Update packages, migrate to ESM").
   (git tree listing).
 - `pytest-testmon` is not in its lock or `pyproject.toml` (brief §1).
 
+### 3.8 coverage.py and pytest-cov configuration (coverage 7.18.0, pytest-cov 7.1.0 wheels, read this session)
+
+- pytest-cov has no option that turns branch coverage off. `--cov-branch` is
+  `action='store_true', default=None` (`pytest_cov/plugin.py:159-164`), and it is passed to
+  `coverage.Coverage(branch=...)`, where `None` leaves the config file in charge
+  (`pytest_cov/engine.py:236-242`). So the only way to turn it off is a config file:
+  `--cov-config` (default `.coveragerc`, `plugin.py:127-133`).
+- Config lookup: the specified file first, then `.coveragerc.toml`, `setup.cfg`, `tox.ini`,
+  `pyproject.toml`. The first file that yields settings wins (`coverage/config.py:645-675` and
+  `read_coverage_config` at `:677`). With no `--cov-config`, the default `.coveragerc` is tried
+  first. A specified file that cannot be read raises `ConfigError`.
+- A config file whose name ends in `.toml` is parsed as TOML (`config.py:318-321`). For a file
+  that is "ours" (specified), `[tool.coverage.<section>]` and bare `[<section>]` are both
+  accepted (`coverage/tomlconfig.py:63-64`). So a derived `coverage.toml` written with
+  `[tool.coverage.run]`, `[tool.coverage.report]`, `[tool.coverage.paths]` and so on is read
+  exactly like the `[tool.coverage.*]` tables of `pyproject.toml`, by the same parser
+  (`tomllib`, `tomlconfig.py:11,48`).
+- Relative paths are not resolved against the config file's directory. `post_process` only
+  applies `expanduser` to `[paths]` entries (`config.py:567-569,618-620`). `source` entries
+  are tested with `os.path.isdir(path)` against the working directory (`coverage/inorout.py:228-238`).
+  pytest-cov starts coverage from the top directory (`@_ensure_topdir` on `Central.start`, `engine.py:33-45`, which `chdir`s to `topdir`, the working directory at start-up, `engine.py:71`),
+  which is the workspace root in this job. Spike (§3.3 probe): `source = ["src/gov"]` (a
+  path, like governalia's `src/governalia` and penstock's `scripts/dask_worker`), read from a
+  derived file in another directory, measures the same file set as the plain run
+  (`['src/gov/__init__.py']` both).
+- `run.patch = ["subprocess"]` sets `parallel = True` in `post_process` (`config.py:574-575`).
+  parsim sets `parallel = true` and `patch = ["subprocess"]` (tracker, Q-D). Spike (§3.3
+  probe, with both settings and a test that runs code in a `subprocess`): the plain
+  branch run and the derived line-only testmon record run both complete. Both report the
+  subprocess-only line as executed (`executed_lines [1..6]`, 100.0 both). This is a toy;
+  parsim itself is not run (§7 row 10).
+- None of the candidate repos sets `omit`, `include` or `[paths]`, or has a `.coveragerc`,
+  `setup.cfg` or `tox.ini` coverage section (tracker, Q-D). Every one has `[tool.coverage.run]
+  source` and `branch = true`, and `[tool.coverage.report] fail_under` and `precision = 2`;
+  all but governalia have `include_namespace_packages = true`.
+
 ## 4. Desired state
 
 ### 4.1 Inputs and outputs
@@ -232,8 +294,13 @@ New `on.workflow_call.outputs` (after `inputs`, before `secrets`):
 ```yaml
     outputs:
       testmon-selected:
-        description: "'true' when pytest ran a testmon selection (coverage floor off), else 'false'"
+        description: "'true' when pytest ran a testmon selection (a subset of the tests), else 'false'"
         value: ${{ jobs.test.outputs.testmon-selected }}
+      testmon-line-coverage:
+        description: >
+          'true' when coverage.json is line-only and the floor was not enforced (testmon
+          record and selected runs): skip the floor ratchet. Else 'false'.
+        value: ${{ jobs.test.outputs.testmon-line-coverage }}
 ```
 
 Job `test` gains, after `timeout-minutes`:
@@ -241,10 +308,15 @@ Job `test` gains, after `timeout-minutes`:
 ```yaml
     outputs:
       testmon-selected: ${{ steps.testmon-decide.outputs.selected || 'false' }}
+      testmon-line-coverage: ${{ steps.testmon-decide.outputs.line-coverage || 'false' }}
 ```
 
-The `|| 'false'` makes the output `false` whenever the decide step did not run, which covers
-every caller without `testmon`. A spike workflow with exactly these blocks lints clean under
+The `|| 'false'` makes each output `false` whenever the decide step did not run, which covers
+every caller without `testmon`. Two outputs, not a changed meaning for one. `testmon-selected`
+answers "did a subset run" (it is the #20 `partial` signal and the V2 assertion).
+`testmon-line-coverage` answers "is the ratchet comparable", which is also `true` on a
+whole-suite record run. Folding both into `testmon-selected` would mark every scheduled run as
+selected, which it is not. A spike workflow with exactly these blocks lints clean under
 `actionlint-py==1.7.12.25` (this session).
 
 The 8-day limit is a constant in the script (§4.3), not an input. A weekly schedule gives a
@@ -387,20 +459,33 @@ each defined only here: `MAX_AGE_DAYS=8`; `FORMAT=v1`; `FORCE_FULL_BUILTIN` (`py
      full and floor-enforced. Everything else a suite reads is the caller's
      `testmon-data-paths` (README, §4.8).
 
-**`decide`** reads `MODE`, `REASON`, `PREFIX`, `MATCHED`, `COVERAGE`, `GITHUB_OUTPUT` and
-`GITHUB_STEP_SUMMARY`. It writes `selected`, `selection` and `pytest-args` in one append as its
-last action, plus one summary line. It never exits non-zero on a handled path: any doubt is a
-full run.
+**`decide`** reads `MODE`, `REASON`, `PREFIX`, `MATCHED`, `COVERAGE`, `RUNNER_TEMP`,
+`GITHUB_OUTPUT` and `GITHUB_STEP_SUMMARY`. It writes `selected`, `selection`, `line-coverage`
+and `pytest-args` in one append as its last action, plus one summary line. On a select path
+it never exits non-zero: any doubt is a full run. The one non-zero exit is a record run whose
+line-only config cannot be derived (§4.3a). That run is the backstop, so it fails loud rather
+than turning into a plain run that saves nothing.
+
+`<cfg>` below is `--cov-config=$RUNNER_TEMP/kayghd-testmon/coverage.toml`, written by §4.3a
+just before the append. With `COVERAGE=true`, a testmon run's `pytest-args` gain `<cfg>
+--cov-fail-under=0` and `line-coverage=true`. With `COVERAGE=false`, no `--cov` is passed,
+pytest-cov never joins testmon's coverage stack, no config is derived, and `line-coverage=false`.
+
+Every row not listed with `line-coverage=true` has `line-coverage=false`.
 
 | Case | `selected` | `selection` | `pytest-args` | Summary line |
 |---|---|---|---|---|
-| `MODE=record` | `false` | `full` | `--testmon-noselect` | `testmon: recording run, whole suite` |
+| `MODE=record`, `COVERAGE=true` | `false` | `full` | `--testmon-noselect <cfg> --cov-fail-under=0`; `line-coverage=true` | `testmon: recording run, whole suite; line coverage only, coverage floor not enforced` |
+| `MODE=record`, `COVERAGE=true`, §4.3a refuses | — | — | — | exit 1 with `::error::testmon: cannot derive a line-only coverage config: <why>` |
+| `MODE=record`, `COVERAGE=false` | `false` | `full` | `--testmon-noselect` | `testmon: recording run, whole suite` |
 | `MODE=full` | `false` | `full` | (empty) | `testmon: whole suite — <REASON>` |
 | `MODE=select`, `MATCHED` empty | `false` | `full` | (empty) | `testmon: whole suite — no recorded data for these inputs` |
 | `MODE=select`, `MATCHED` not `<PREFIX><8 digits>-…`, or the date does not parse | `false` | `full` | (empty) | `testmon: whole suite — unreadable record key <MATCHED>` |
 | `MODE=select`, age > 8 days | `false` | `full` | (empty) | `testmon: whole suite — record from <date> is <n> days old (limit 8)` |
 | `MODE=select`, `.testmondata` absent after restore | `false` | `full` | (empty) | `testmon: whole suite — restored record has no .testmondata` |
-| `MODE=select`, age ≤ 8 days | `true` | `partial` | `--testmon-forceselect` plus ` --cov-fail-under=0` when `COVERAGE=true` | `testmon: selected run, record from <date> (<n> days old); coverage floor not enforced` |
+| `MODE=select`, age ≤ 8 days, `COVERAGE=true`, §4.3a refuses | `false` | `full` | (empty) | `testmon: whole suite — cannot derive a line-only coverage config: <why>` |
+| `MODE=select`, age ≤ 8 days, `COVERAGE=true` | `true` | `partial` | `--testmon-forceselect <cfg> --cov-fail-under=0`; `line-coverage=true` | `testmon: selected run, record from <date> (<n> days old); line coverage only, coverage floor not enforced` |
+| `MODE=select`, age ≤ 8 days, `COVERAGE=false` | `true` | `partial` | `--testmon-forceselect` | `testmon: selected run, record from <date> (<n> days old)` |
 | `MODE` empty or unknown (the plan step was skipped or crashed) | `false` | `full` | (empty) | `testmon: whole suite — no plan` |
 
 Age = `(epoch(today) − epoch(date)) / 86400` with GNU `date -u -d <YYYYMMDD> +%s`. Spike
@@ -412,6 +497,61 @@ installed, which the workflow checks only when `coverage` is on (`python-test.ym
 Why the record run starts from an empty database: the plan sets `mode=record` without a
 restore. With `--testmon-noselect` every test runs, so the saved database holds exactly the
 tests of this run and no rows for deleted tests.
+
+### 4.3a The line-only coverage config: `.github/scripts/line-coverage-config.py`
+
+A new stdlib-only primitive. It is used by `decide` and tested on its own:
+
+```
+.venv/bin/python .kayghd-ci/.github/scripts/line-coverage-config.py <pyproject.toml> <out.toml>
+```
+
+`decide` runs it from the workspace root with the job venv's interpreter, never a system one.
+The interpreter has `tomllib`, because pytest-testmon needs Python 3.11 or later (`Requires-Python >=3.11`, sdist `PKG-INFO`, brief §1).
+The output goes to `$RUNNER_TEMP/kayghd-testmon/coverage.toml`. `$RUNNER_TEMP` is outside
+the checkout and emptied by the runner per job, so nothing lands in the caller's tree, and
+`git status` stays clean for tests that walk the tree.
+
+What it does (exit 0 and the file written, or exit 1 and one line on stderr naming why, which
+`decide` copies into its summary or `::error::`):
+
+1. Refuse when the repo's coverage settings do not come from `pyproject.toml` for a plain run.
+   That is the case when `.coveragerc` or `.coveragerc.toml` exists, or when `setup.cfg` or
+   `tox.ini` has a section named `coverage:<anything>` (read with `configparser`). coverage.py
+   would read those before or instead of `pyproject.toml` (§3.8 lookup order), so a config
+   derived from `pyproject.toml` would not describe what a plain run measures. No candidate has
+   one (§3.8). The refusal is a guard, not a supported path.
+2. Load `pyproject.toml` with `tomllib` and take `tool.coverage` (an empty table if absent).
+   Copy it whole, every table (`run`, `report`, `paths`, `json`, `html`, plugin tables, any
+   other) and every key verbatim, then set `run.branch = false` and nothing else. `source`,
+   `source_pkgs`, `omit`, `include`, `[paths]`, `precision`, `exclude_lines`, `exclude_also`,
+   `partial_branches`, `include_namespace_packages`, `parallel`, `patch`, `concurrency`,
+   `plugins` and every other key pass through unchanged. Paths stay relative and resolve
+   against the workspace, as they do from `pyproject.toml` (§3.8).
+3. Serialise to TOML under `[tool.coverage.<table>]` headers (nested tables as dotted headers),
+   with every key and every string written as a JSON string literal, which is a valid TOML basic
+   string. Booleans are `true`/`false`, integers and floats by `repr`, arrays element by element.
+   Any other value type (a TOML date or time) is refused with its key named.
+4. Verify by round-trip: `tomllib.loads(text)["tool"]["coverage"]` must equal the step-2 table
+   exactly. Otherwise refuse (`derived config does not round-trip`). This check, not the
+   emitter, is what guarantees "verbatim except branch".
+5. Create the parent directory and write the file.
+
+Spike (this session, `/tmp/t21cov/derive.py`, the same algorithm): pyproject `[tool.coverage]`
+with `source = ["src/gov"]`, `branch`, `fail_under`, `precision`,
+`include_namespace_packages`, `exclude_also`, and in a second run `parallel` and `patch`,
+round-trips. The derived file drives the §3.3/§3.8 probe runs.
+
+Why TOML and not an INI `.coveragerc`: coverage parses the derived file with the same TOML
+reader and the same option table as `pyproject.toml` (§3.8). Copying the TOML values therefore
+preserves each option's type and meaning without re-encoding lists, regex lists and `[paths]`
+into INI syntax. stdlib has no TOML writer, but the value types coverage accepts from TOML
+(strings, booleans, numbers, arrays, tables) have the trivial encoding of step 3, and step 4
+proves it.
+
+`pytest-args` carries `--cov-config=<path>` as one word: `decide` refuses (select: whole suite;
+record: exit 1) when `$RUNNER_TEMP` contains whitespace, because the pytest step word-splits
+`TESTMON_ARGS` (§4.2 step 3). GitHub's runner temp paths have none.
 
 ### 4.4 Backstop (C2) and the age limit
 
@@ -430,22 +570,39 @@ The backstop is enforced by construction, not by API look-ups:
   red schedule without waiting a week. A dispatch on a non-default branch saves into that
   branch's scope only, which matters only to PRs based on that branch (used in §5.3).
 
-### 4.5 Coverage on a selected run (A1)
+### 4.5 Coverage on testmon runs (A1 as amended by D1)
 
-- Selected runs keep `--cov` and the JSON report, add `--cov-fail-under=0` (overrides the repo
-  floor, §3.1), and still upload `coverage.json` in `reports`. `Coverage summary` still prints
-  the total against the floor. It does not fail, and the decide summary line says the floor was
-  not enforced.
-- Every non-selected run, record runs included, keeps the floor exactly as today. Its
-  `pytest-args` never contains `--cov-fail-under`.
-- Caller contract, which lives in each adopting caller and is specified here only as a
-  contract. `coverage-gates` reads `needs.test.outputs.testmon-selected`. When it is `'true'`,
-  the caller runs `coverage_gate.py` with diff coverage only (a `--no-ratchet` flag that skips
-  the ratchet and keeps diff coverage). Without that change, a selected run's partial total
-  fails the ratchet below the floor. That is loud, not silent. The marginalia flag and its
-  tests ship with the marginalia adoption follow-up (§6).
+- **Testmon runs** (record and selected, `COVERAGE=true`) keep `--cov` and the JSON report.
+  They measure line coverage only through the §4.3a config, add `--cov-fail-under=0` (which
+  overrides the repo floor, §3.1), and still upload `coverage.json` in `reports`. The report's
+  `meta.branch_coverage` is `false` (spike: `rec.json`). `Coverage summary` still prints the
+  total against the floor. That line is informational: it does not fail, and the decide
+  summary line just above it says "line coverage only, coverage floor not enforced".
+- **Every other run** (push, `pull_request` runs that fall back to the whole suite, any event
+  without `testmon`) passes no testmon flag and no derived config. It measures branch coverage
+  and enforces the floor exactly as today. #20's skip-if-tested record for such a PR run is
+  `full`. So the push that #20 skips stood on a branch-coverage, floor-enforced run.
+- What the floor loses: on a `testmon` caller, the scheduled run no longer enforces the floor
+  (D1). The floor is still enforced on every push to the default branch that #20 does not skip,
+  and on every PR that falls back to a whole-suite run.
+- **Caller contract**, lives in each adopting caller and is specified here only as a contract.
+  `coverage-gates` reads `needs.test.outputs.testmon-line-coverage`. When it is `'true'`, the
+  caller runs `coverage_gate.py` without the ratchet (a `--no-ratchet` flag) and keeps diff
+  coverage on PRs. That applies to selected PRs and to record runs. A record run is
+  `schedule`/`workflow_dispatch`, where `coverage_gate.py` runs no diff coverage (PRs only,
+  §3.7), so `coverage-gates` on a record run checks nothing and only writes its summary.
+  Without the flag, a line-only total is compared with a floor set on the combined
+  statement+branch figure. A line-only total is typically higher than the combined one (spike:
+  83.3 line-only vs 75.0 branch on the same tests), so the ratchet's "more than slack above"
+  rule fails, or a partial total fails below the floor. Both are loud, not silent.
+  `coverage_gate.py` counts arcs only "when the report carries branch data" (marginalia
+  docstring, §3.7), so diff coverage on a line-only report counts statements only. The
+  marginalia flag and its tests ship with the marginalia adoption follow-up (§6).
 
 ### 4.6 Selection marker and the contract with #20 (B3)
+
+Citations in this section are at `841d844` (`origin/main`, #20 merged), read with
+`git show origin/main:<path>` this session.
 
 - The step output `steps.testmon-decide.outputs.selection` is the one place in #21's change
   that names the field (`selection`) and its values (`full`, `partial`). Its values are the
@@ -454,38 +611,52 @@ The backstop is enforced by construction, not by API look-ups:
   `full` (tracker: "a record without the field reads as full").
 - The tracker's ruling (B3): #20 owns the tested-tree record and its `selection: full|partial`
   field, #20 skips a push only on a `full` record, and #21 writes `partial` on selected runs.
-  #20 already uses that name and those values. At `a085ca2`, `preimage()` in
-  `.github/scripts/skip-if-tested.sh` builds `{v: 1, selection: "full", tree: …}` with
-  `selection` a constant (`:78-102`), and `judge` refuses a record unless
-  `(.preimage.selection // "full") == "full"` (`:338-339`). That is #20 spec §4.2, §4.4, §4.9 at
-  the same commit. No field-name reconcile is needed.
-- What the re-merge must change, and why a plain expression in the preimage is not enough.
-  #20 computes the preimage and the record name in `find` (`Find a PR run that tested this
-  state`), which runs before `Install uv`, so before `Testmon decide`. Its `Upload the tested
-  record` step takes `name: ${{ steps.tested-find.outputs.record-name }}` (#20 spec §4.5). A
-  selection value is therefore not known when `find` keys the run. Left as is, a selected PR
-  run would upload a `full` record under the full key, and a push of the same tree could skip
-  on a partial run. The reconcile, specified here against `a085ca2`:
+  Merged #20 already uses that name. `preimage()` in `.github/scripts/skip-if-tested.sh`
+  (`:89-113`) builds `{v: 1, selection: "full", tree: …}` with `selection` a constant
+  (`:108`). `judge` refuses a record unless `(.preimage.selection // "full") == "full"`
+  (`:345-346`, "the PR run tested a partial selection"). No field-name reconcile is needed.
+- Why the selection cannot go into `find`'s preimage. `Find a PR run that tested this state`
+  computes the preimage and outputs `record-name` before `Install uv` (`python-test.yml:194`,
+  ahead of `:249`), so before `Testmon decide`. `Upload the tested record` takes
+  `name: ${{ steps.tested-find.outputs.record-name }}` (`python-test.yml:565-574`). Left as is,
+  a selected PR run would upload a record with `selection: "full"` under the full key, and a
+  push of the same tree could skip on a partial run. Line-only coverage (D1) does not change
+  this. A selected run is `partial` whatever its coverage mode, and a whole-suite PR fallback
+  is `full` with branch coverage (§4.5).
+- The reconcile, in the merged tree:
   1. `preimage()` takes `selection` from env `SELECTION`: `partial` when `SELECTION=partial`,
      `full` otherwise (unset, empty or any other value). `find` gets no `SELECTION`, so it keys
      on `full`. That is correct: only a push looks records up, and a push is never selected.
-  2. `record` already recomputes the preimage (`write_record` calls `preimage()`,
-     `skip-if-tested.sh:366-376`). With the record step's env gaining
-     `SELECTION: ${{ steps.testmon-decide.outputs.selection || 'full' }}` (python-test `test`;
-     `SELECTION: ''` in python-lint and rust-pyo3, the same parity exception as `REPORTS_ID`,
-     because actionlint rejects a step id the job lacks), the record file carries
-     `preimage.selection: "partial"` on a selected run. `record` also appends
-     `record-name=<record_name_of preimage>` to `$GITHUB_OUTPUT`, and the record step gains
-     `id: tested-record`.
-  3. `Upload the tested record` takes `name:` and its `record-name != ''` test from
-     `steps.tested-record.outputs.record-name` in place of `steps.tested-find.outputs.record-name`.
-     A partial record is then uploaded under the partial preimage's name, which no push key
-     equals.
+  2. `write_record` already recomputes the preimage (it calls `preimage()`,
+     `skip-if-tested.sh:373-391`). The `Record the tested state` step gains `id: tested-record`
+     and an env `SELECTION`. In python-test `test` (`python-test.yml:549-563`) the value is
+     `${{ steps.testmon-decide.outputs.selection || 'full' }}`. In python-lint `lint`
+     (`python-lint.yml:189`) and rust-pyo3 `rust`/`python` (`rust-pyo3.yml:258,484`) it is
+     `SELECTION: ''`: actionlint rejects a step id the job lacks, the same reason those jobs
+     carry `REPORTS_ID: ''` (`python-lint.yml:202`, `rust-pyo3.yml:271,497`). On a selected run
+     the record file carries `preimage.selection: "partial"`. `write_record` also appends
+     `record-name=<record_name_of "$PREIMAGE">` (`record_name_of`, `:115-120`) to
+     `$GITHUB_OUTPUT` as its last action.
+  3. `Upload the tested record`, in all four jobs, takes `name:` and its `record-name != ''`
+     test from `steps.tested-record.outputs.record-name` in place of
+     `steps.tested-find.outputs.record-name`. A partial record is then uploaded under the
+     partial preimage's name, which no push key equals. A failed `record` (it is
+     `continue-on-error: true`) leaves the output empty, so the upload is skipped. Today the
+     same failure ends in `if-no-files-found: error` under `continue-on-error`, so this
+     changes nothing a caller sees.
   4. #20's `decide`/`judge` is unchanged: a record without `selection` reads as full, and a
      `partial` record is a full run (`R-mismatch`, #20 cases D11/D12).
-  Test additions, in #20's `tests/test_skip_if_tested.sh`: `record` with `SELECTION=partial`
-  writes `preimage.selection == "partial"` and outputs a `record-name` that differs from the
-  one with `SELECTION` unset. `record` with `SELECTION=bogus` writes `full`.
+  5. `tests/check-shared-steps.sh`: `PER_JOB_ENV[RECORD]` (`:207`) gains `SELECTION`. The
+     python-test value is pinned to the expression in step 2, the way `REPORTS_ID` is pinned
+     (`:193,244-246`), and every other job's is `''`. `PINNED_IF[UPLOAD]` (`:186-190`) becomes
+     the `steps.tested-record` form. The record step's `id: tested-record` is part of the
+     common mapping, so all four jobs must carry it.
+  Test additions, in `tests/test_skip_if_tested.sh`:
+  - `record` with `SELECTION=partial` writes `preimage.selection == "partial"`, and its
+    `record-name` output differs from the one with `SELECTION` unset;
+  - `record` with `SELECTION=bogus` writes `full`;
+  - `record` with `SELECTION` unset outputs the same `record-name` as `find` on the same
+    state, so the upload name is unchanged for every non-testmon run.
 - Recording does not depend on push runs, so #20 skipping pushes costs testmon nothing.
 
 ### 4.7 The additive check: rebaseline, not retire
@@ -511,13 +682,22 @@ exactly, so the check can allow precisely those and nothing else:
      → `"${cov_args[@]}" "${tm_args[@]}" ${{ inputs.pytest-args }}` (exactly two occurrences),
      and the floor comment line `# which pytest-cov enforces; the workflow never passes its own.`
      → two lines at the same indent, `# which pytest-cov enforces; the workflow passes none of its
-     own,` and `# except --cov-fail-under=0 on a testmon-selected run.` (exactly one occurrence).
+     own,` and `# except --cov-fail-under=0 on a testmon run.` (exactly one occurrence; the
+     earlier wording "on a testmon-selected run" is replaced, because record runs pass it too).
      The check computes the expected text from the baseline and compares it, with the
      unified-diff report it already prints.
    - The existing `Native build env` allowance is folded into the baseline (it is in `5bf399f`)
      and its special case is deleted.
 4. Workflow-level and job-level keys unchanged, except that `on.workflow_call.outputs` equals
-   exactly the §4.1 `outputs` mapping and job `test` gains exactly the §4.1 `outputs` mapping.
+   exactly the §4.1 `outputs` mapping (both `testmon-selected` and `testmon-line-coverage`), and
+   job `test` gains exactly the §4.1 `outputs` mapping (both entries).
+
+The derived config needs no workflow change beyond the outputs: it is produced inside
+`decide` and reaches pytest through `TESTMON_ARGS`. So items 1–3 are unchanged by D1, and the
+new script `.github/scripts/line-coverage-config.py` is outside this check.
+
+This section describes the check on this branch before `origin/main` is merged in. After the
+merge, the check is #20's `check-skip-additive.sh`, extended per §4.9.
 
 The header's assertion list is rewritten to these four. `tests/check-shared-steps.sh` needs no
 change (it drops `if`, §3.2). It still runs, as proof.
@@ -530,7 +710,13 @@ contract:
 - `pytest-testmon` in the locked `dev` extra;
 - a weekly `schedule:` and a `workflow_dispatch:` trigger on the caller workflow;
 - no `cache-mode` below `write` on the calling job;
-- the `coverage-gates` diff-only flag on `testmon-selected == 'true'`.
+- the `coverage-gates` no-ratchet flag on `testmon-line-coverage == 'true'` (record and
+  selected runs; §4.5);
+- that testmon runs measure line coverage only (pytest-testmon refuses branch coverage) and do
+  not enforce the floor, while every other run keeps branch coverage and the floor;
+- that the derived config needs every coverage setting in `pyproject.toml` (a `.coveragerc`,
+  `.coveragerc.toml` or a `coverage:` section in `setup.cfg`/`tox.ini` refuses selection, and
+  fails a record run).
 
 It also states the 8-day rule and the force-full rules (data paths, the built-ins, bash glob
 semantics). It notes that `-k` or a `file.py::test` in `pytest-args` combines with selection
@@ -538,48 +724,88 @@ semantics). It notes that `-k` or a `file.py::test` in `pytest-args` combines wi
 goes through GitHub's cache service; the database is small, but its size is measured in §5.3.
 The section is overlap-exempt (profile).
 
-### 4.9 Re-merge after #20
+### 4.9 Reconcile with merged #20 (`841d844`)
 
-#20 merges first (tracker). Its tip retires `check-python-test-additive.sh` for a new
-`tests/check-skip-additive.sh` (`BASELINE=5bf399f`, all three workflows). It guards every step
-after `Skip if tested` with a skip conjunct, and widens `Check out the shared scripts`' `if`
-(#20 spec §4.5, §5.2). When this branch re-merges over it:
-- The one surviving additive check is #20's. #21's allowances (§4.7 items 1–4) are adapted to
-  #20's layout as they are added, not copied literally. `check-python-test-additive.sh` is not
-  resurrected. The adaptations:
-  - Position: `Save testmon data` is expected immediately after `Upload coverage and pyright
-    reports` and before `Re-publish the PR run's reports`, not appended last. The
-    plan/restore/decide steps stay immediately before `pytest`.
-  - `if` comparison: each of the four new steps' `if` is compared, string-exact, in #20's
-    guarded form of its §4.2 `if` X: `${{ steps.tested.outputs.skip != 'true' && (X) }}`, with
-    X the §4.2 expression without its `${{ }}`. `pytest` has no §4.2 `if`: its `if` is #20's guard
-    as #20 sets it, and its `env` and `run` allowances (§4.7 item 3) are unchanged.
-  - Shared scripts: `Check out the shared scripts`' expected `if` is the union string `${{
-    inputs.native-package != '' || inputs.native-module != '' || inputs.testmon ||
-    inputs.testmon-data-paths != '' || (job.workflow_sha != '' && job.workflow_repository !=
-    '') }}`. `Locate this workflow's commit`'s expected `if` is the §4.2 step 1 string (not
-    guarded: it precedes `Skip if tested`).
-  - Inputs, workflow `outputs` and job `outputs` (§4.7 items 1 and 4) are added unchanged
-    beside #20's `skip-if-tested` input.
-- #21's four new steps take #20's skip guard the same way every other post-skip step does
-  (the guarded form of their §4.2 `if`: `${{ steps.tested.outputs.skip != 'true' && (X) }}`).
-  The three plan/restore/decide steps sit immediately before `pytest`, as in §4.2. `Save testmon
-  data` goes immediately after `Upload coverage and pyright reports` and before #20's
-  `Re-publish the PR run's reports`. That puts it inside #20's guard range (the steps after
-  `Skip if tested` and before `Record the tested state`), so it is guarded like its neighbours.
-  The guard is always true for Save in practice: Save runs only in `record` mode
-  (`schedule`/`workflow_dispatch`), and #20 skips only default-branch pushes. A skipped job
-  never saves. The guard is there for uniformity, so #20's additive check treats it like every
-  other post-skip step.
-- `Check out the shared scripts`' `if` is the union of both widenings. `Locate this workflow's
-  commit` keeps failing loud for testmon: its `if` becomes the native inputs `|| inputs.testmon
-  || inputs.testmon-data-paths != ''`, because `testmon.sh` lives in the shared scripts.
-  Without them a testmon run cannot plan, and failing beats a silent full run that the caller
-  believes is selecting (§7 row 8).
-- `selection` is wired into #20's record (§4.6 reconcile steps 1–4).
-- `check-shared-steps.sh` follows #20's extension.
+#20 merged as `841d844`. The orchestrator merges `origin/main` into this branch (not a
+rebase). The implementer then resolves it to the tree below. Every citation is at `841d844`.
 
-This is a reconcile at re-merge, not work for this branch before #20 lands.
+**Files and conflicts**
+- `tests/check-python-test-additive.sh`: deleted on `main` (#20 retired it), modified here
+  (§4.7). Resolve by deleting it. #21's allowances move into `tests/check-skip-additive.sh`
+  (below), which is then the one additive check over python-test.yml.
+- `.github/workflows/python-test.yml`: take `main`'s layout and add #21's pieces as below.
+  python-lint.yml and rust-pyo3.yml change only in their record/upload steps (§4.6 steps 2–3).
+- `.github/scripts/skip-if-tested.sh`, `tests/test_skip_if_tested.sh`,
+  `tests/check-shared-steps.sh`: §4.6 steps 1–5.
+- `README.md`: both changes add sections; keep both. #21's section (§4.8) sits after #20's.
+- `.github/actionlint.yaml`: take `main`'s. #21 adds no entry.
+
+**python-test.yml `test`, resolved order and `if`s.** `G` is #20's guard
+`steps.tested.outputs.skip != 'true'`, and "guarded X" is `${{ G && (X) }}`, the form of
+`guarded()` in `check-skip-additive.sh:96-103`.
+1. `Check GPU lock inputs`, `actions/checkout@v7`: as on `main`.
+2. `Locate this workflow's commit`, with `if: ${{ inputs.native-package != '' ||
+   inputs.native-module != '' || inputs.testmon || inputs.testmon-data-paths != '' }}`. This is
+   §4.2 step 1, not guarded: it precedes `Skip if tested`. It stays fail-loud for testmon,
+   because `testmon.sh` and `line-coverage-config.py` live in the shared scripts.
+3. `Check out the shared scripts`, with the union `if`: `${{ inputs.native-package != '' ||
+   inputs.native-module != '' || inputs.testmon || inputs.testmon-data-paths != '' ||
+   (job.workflow_sha != '' && job.workflow_repository != '') }}` (`main` has the native and
+   `job.workflow_*` terms at `python-test.yml:185`).
+4. #20's `Find a PR run that tested this state`, `Download the PR run's record and reports`,
+   `Skip if tested`: as on `main`.
+5. `main`'s guarded baseline steps, `Install uv` through `pyright ratchet`, unchanged.
+6. `Testmon plan`, `Restore testmon data`, `Testmon decide`, each with the guarded form of its
+   §4.2 `if`. For example, `Testmon decide` gets `${{ G && (inputs.testmon) }}`.
+7. `pytest`: `main`'s guarded `if` (`${{ G }}`), plus #21's `env.TESTMON_ARGS` and the §4.7
+   item 3 `run` edits.
+8. `Coverage summary`, `Upload coverage and pyright reports` (`id: reports`): as on `main`.
+9. `Save testmon data`, with `if: ${{ G && (success() && inputs.testmon &&
+   steps.testmon-plan.outputs.mode == 'record') }}`. It goes after the reports upload and before
+   `Re-publish`, inside #20's guard range (after `Skip if tested`, before `Record the tested
+   state`). The guard is always true for Save in practice: Save runs only in `record` mode
+   (`schedule`/`workflow_dispatch`), and #20 skips only default-branch pushes, so a skipped
+   job never saves.
+10. `Re-publish the PR run's reports`: as on `main`.
+11. `Record the tested state` (gains `id: tested-record` and `env.SELECTION`, §4.6) and
+    `Upload the tested record` (name from `steps.tested-record`, §4.6).
+
+Job `outputs` gains the two §4.1 entries, and `on.workflow_call` gains the §4.1 `outputs`
+block. Inputs: `testmon` and `testmon-data-paths` go after `native-module`, and
+`skip-if-tested` stays last, as `check-skip-additive.sh` requires (`check_inputs`, "is not
+last").
+
+**How selection reaches #20's record:** `Testmon decide` outputs `selection`. `Record the
+tested state` reads it as `SELECTION` (step 11), and `write_record` builds the preimage with it
+and names the record from it (§4.6).
+
+**`tests/check-skip-additive.sh` gains #21's allowances.** Its `BASELINE=5bf399f` is unchanged.
+The header rule "the next change … rebaselines BASELINE … or retires this check" is met by
+extending the allow-list in the same change. Rebaselining to `841d844` would lose the
+three-workflow comparison #20 built. Concretely:
+- `check_inputs` (python-test.yml only): `testmon` and `testmon-data-paths`, each equal to its
+  §4.1 mapping, are allowed as added. They must sit immediately after `native-module`, and
+  `skip-if-tested` still last. python-lint and rust-pyo3 gain no input.
+- `expect_python_test`: `TEST_SHARED_IF` (`:58-61`) becomes the union string of item 3 above.
+  A new expected `if` for `Locate this workflow's commit` is the item 2 string, compared
+  string-exact (`main` leaves it unchanged). In `body`, the three testmon steps go right
+  before `pytest`, and `Save testmon data` right after `UPLOAD`. Each of the four is compared
+  key for key with its §4.2 mapping, its `if` in guarded form. `pytest`'s expected mapping is
+  the guarded baseline with `env.TESTMON_ARGS` added and the §4.7 item 3 `run` text.
+- The record-step changes in every job (§4.6 steps 2–3: `id: tested-record`, `env.SELECTION`,
+  the upload's `steps.tested-record` name and `if`) need nothing here. This check verifies only
+  the names and positions of #20's new steps (header `:15-16`). Their contents are
+  `check-shared-steps.sh`'s to check (§4.6 step 5).
+- `check_workflow_keys` / job keys (assertion 3): python-test.yml's `on.workflow_call.outputs`
+  and job `test`'s `outputs` equal exactly the §4.1 mappings. Every other workflow-level and
+  job-level key stays unchanged in all three workflows.
+- The header's assertion list (`:1-20`) names these additions.
+
+**Validation of the reconcile:** `bash tests/run.sh` passes, with `check-skip-additive.sh`,
+`check-shared-steps.sh`, `test_skip_if_tested.sh` (plus the §4.6 cases) and `test_testmon.sh`
+all ok, and `uvx --from actionlint-py==1.7.12.25 actionlint` exits 0. A negative probe, by
+hand and not committed: drop `G && ` from `Testmon decide`'s `if`. `check-skip-additive.sh`
+then prints a `python-test.yml: (2)` failure naming that step.
 
 ## 5. Validation
 
@@ -587,10 +813,14 @@ This is a reconcile at re-merge, not work for this branch before #20 lands.
 
 Fakes: a new `tests/fakebin/date` that answers `-u +%Y%m%d` with `$FAKE_TODAY` and execs the
 real `date` for anything else, following the `uname` fake pattern (`tests/fakebin/uname:2-7`).
-The interpreter stand-in is a stub `.venv/bin/python` in the sandbox. By default it exits 0
-and prints `testmon: <sandbox path>/testmon/__init__.py`, so the import check passes on a host
-without testmon in its system `python3`. With `FAKE_NO_TESTMON=1` it prints a
-`ModuleNotFoundError` line and exits 1 (import fails). The stub never runs a real interpreter. Git: a real repo
+The interpreter stand-in is a stub `.venv/bin/python` in the sandbox. When its argv is the
+import-check call (`-c` plus the `import_module` program and the module `testmon`), it answers
+by itself. By default it exits 0 and prints `testmon: <sandbox path>/testmon/__init__.py`, so
+the check passes on a host without testmon in its system `python3`. With `FAKE_NO_TESTMON=1` it
+prints a `ModuleNotFoundError` line and exits 1. Every other call (`line-coverage-config.py`)
+is `exec`ed with the host `python3`, which must be 3.11 or later for `tomllib`; the test file
+checks that first and fails with a clear message otherwise. Each decide case with
+`COVERAGE=true` gets a `pyproject.toml` in `$SANDBOX/ws` holding the D-row's coverage table. Git: a real repo
 per case in `$SANDBOX/ws` with a base commit and a two-parent merge commit as HEAD, so
 `HEAD^1` resolves without a fetch. Script under test: `$REPO_DIR/.github/scripts/testmon.sh`.
 Outputs are read from `$GITHUB_OUTPUT`.
@@ -611,15 +841,39 @@ Outputs are read from `$GITHUB_OUTPUT`.
 | P9 | `pull_request`; single-commit repo, no `origin` remote | `mode=full`; `reason` begins `changed files unavailable` |
 | P10 | `INPUTS_JSON='{"a":1,"b":"x"}'` vs `'{"b":"x","a":1}'`, then `'{"a":2,"b":"x"}'` | same `prefix` for the first two; different for the third |
 | P11 | `pull_request`; merge renames `tests/fixtures/x.json` → `data/x.json`, `DATA_PATHS=tests/fixtures/*` | `mode=full` (the old side of the rename is listed) |
-| D1 | `MODE=record` | `selected=false`, `selection=full`, `pytest-args=--testmon-noselect` |
+| D1 | `MODE=record`, `COVERAGE=true`, pyproject `[tool.coverage.run] source=["pkg"]`, `branch=true` | `selected=false`, `selection=full`, `line-coverage=true`, `pytest-args=--testmon-noselect --cov-config=$RUNNER_TEMP/kayghd-testmon/coverage.toml --cov-fail-under=0`; that file parses with `tomllib` to `{"tool":{"coverage":{"run":{"source":["pkg"],"branch":false}}}}`; summary contains `line coverage only` |
+| D1b | `MODE=record`, `COVERAGE=false` | `line-coverage=false`, `pytest-args=--testmon-noselect`; no file under `$RUNNER_TEMP/kayghd-testmon` |
+| D1c | `MODE=record`, `COVERAGE=true`, a `.coveragerc` in `$SANDBOX/ws` | exit 1; output contains `::error::testmon: cannot derive a line-only coverage config:` and `.coveragerc`; `$GITHUB_OUTPUT` has no `pytest-args` line |
 | D2 | `MODE=full`, `REASON=push runs the whole suite` | `selected=false`, `selection=full`, `pytest-args=` (empty); summary contains the reason |
 | D3 | `MODE=select`, `MATCHED` empty | `selected=false`, `selection=full`, empty args; summary `no recorded data` |
-| D4 | `MODE=select`, `MATCHED=<PREFIX>20261208-1-1`, `FAKE_TODAY=20261216`, `.testmondata` present, `COVERAGE=true` | `selected=true`, `selection=partial`, `pytest-args=--testmon-forceselect --cov-fail-under=0` |
+| D4 | `MODE=select`, `MATCHED=<PREFIX>20261208-1-1`, `FAKE_TODAY=20261216`, `.testmondata` present, `COVERAGE=true`, pyproject as D1 | `selected=true`, `selection=partial`, `line-coverage=true`, `pytest-args=--testmon-forceselect --cov-config=$RUNNER_TEMP/kayghd-testmon/coverage.toml --cov-fail-under=0` |
 | D5 | as D4 with `20261207` | `selected=false`, `selection=full`; summary `9 days old (limit 8)` |
-| D6 | as D4, `COVERAGE=false` | `pytest-args=--testmon-forceselect` |
+| D6 | as D4, `COVERAGE=false` | `pytest-args=--testmon-forceselect`; `line-coverage=false` |
+| D6b | as D4, `setup.cfg` with a `[coverage:run]` section in `$SANDBOX/ws` | exit 0; `selected=false`, `selection=full`, `line-coverage=false`, empty args; summary contains `cannot derive a line-only coverage config` and `setup.cfg` |
+| D6c | as D4, `RUNNER_TEMP` set to a sandbox dir whose name contains a space | `selected=false`, empty args; summary names the whitespace refusal |
 | D7 | `MODE=select`, `MATCHED=<PREFIX>notadate-1-1` | `selected=false`; summary `unreadable record key` |
 | D8 | as D4, no `.testmondata` in cwd | `selected=false`; summary `restored record has no .testmondata` |
-| D9 | `MODE` empty | `selected=false`, `selection=full`, empty args; summary `no plan` |
+| D9 | `MODE` empty | `selected=false`, `selection=full`, `line-coverage=false`, empty args; summary `no plan` |
+
+`line-coverage-config.py` cases (in `tests/test_testmon.sh`, the script run directly with the
+host `python3`, cwd `$SANDBOX/ws`, out file `$SANDBOX/out/coverage.toml`). "Round-trips" means:
+`tomllib` on the out file gives exactly the input's `tool.coverage` with `run.branch` set to
+`false`.
+
+| Id | Input `pyproject.toml` | Expected |
+|---|---|---|
+| C1 | marginalia's shape: `run` `source=["marginalia"]`, `branch=true`; `report` `fail_under=96.5`, `precision=2`, `include_namespace_packages=true` | exit 0; round-trips; `report` keys unchanged, `fail_under` still `96.5` |
+| C2 | parsim's shape: `run` adds `parallel=true`, `patch=["subprocess"]` | exit 0; round-trips; `parallel` and `patch` unchanged |
+| C3 | governalia's shape: `source=["src/governalia"]` and no `include_namespace_packages` | exit 0; round-trips; `source` is the same relative string |
+| C4 | every value type the emitter handles: `paths = {src = ["src/", "/ci/*/src/"]}`, `exclude_also = ['if TYPE_CHECKING:', '\.\.\.$', 'raise NotImplementedError\("x"\)']` (backslashes, quotes), a float, a nested plugin table, a key with a dash | exit 0; round-trips |
+| C5 | no `[tool.coverage]` | exit 0; out file is exactly `run.branch = false` under `tool.coverage` |
+| C6 | `run.branch = false` already | exit 0; round-trips (idempotent) |
+| C7 | a TOML date value under `report` | exit 1; stderr names the key |
+| C8 | `.coveragerc.toml` present beside pyproject | exit 1; stderr names `.coveragerc.toml` |
+| C9 | `tox.ini` with only a `[testenv]` section | exit 0 (no `coverage:` section, not refused) |
+
+The C1–C3 inputs follow the tracker's description of those repos' `[tool.coverage]` tables
+(Q-D binding input). They are the real repos' settings, copied, not invented values.
 
 Inline-step test, added to `tests/test_testmon.sh` with the `extract_run` pattern of
 `tests/test_gpu_lock_inputs.sh:10-35`: extract the `pytest` step's `run`. Put stub
@@ -629,20 +883,29 @@ and `COVERAGE=false`:
 | Id | Setup | Expected |
 |---|---|---|
 | S1 | `TESTMON_ARGS=` | calls log is exactly the pytest-args words (no extra empty argument) |
-| S2 | `TESTMON_ARGS='--testmon-forceselect --cov-fail-under=0'` | calls log is `--testmon-forceselect --cov-fail-under=0 <pytest-args words>` |
+| S2 | `TESTMON_ARGS='--testmon-forceselect --cov-config=/tmp/rt/kayghd-testmon/coverage.toml --cov-fail-under=0'` | calls log is those three words followed by the pytest-args words |
 
 `${{ inputs.pytest-args }}` is substituted by a fixed string before running, as the GPU-lock
 test does with its own expressions.
 
 ### 5.2 Static checks
 
-- `tests/check-python-test-additive.sh` rebaselined (§4.7) → `ok`. A negative probe, run by
-  hand once and not committed: drop `inputs.testmon &&` from the Restore step's `if` → the
-  check prints a `(2)` failure naming that step.
+Before the merge of `origin/main` (this branch as built):
+- `tests/check-python-test-additive.sh` rebaselined (§4.7, now with both outputs) → `ok`. A
+  negative probe, run by hand once and not committed: drop `inputs.testmon &&` from the Restore
+  step's `if` → the check prints a `(2)` failure naming that step.
 - `tests/check-shared-steps.sh` → `ok`, unchanged.
 - `uvx --from actionlint-py==1.7.12.25 actionlint` → exit 0, with no new ignore in
   `.github/actionlint.yaml`.
-- `bash tests/run.sh` → `tests/run.sh: all 8 file(s) passed` (7 today + `test_testmon.sh`).
+- `bash tests/run.sh` → `tests/run.sh: all 8 file(s) passed`.
+
+After the merge and the §4.9 reconcile:
+- `check-python-test-additive.sh` is gone. `check-skip-additive.sh` and
+  `check-shared-steps.sh` are ok with the §4.6/§4.9 extensions, and the §4.9 negative probe
+  fails as stated.
+- actionlint → exit 0.
+- `bash tests/run.sh` → `tests/run.sh: all 9 file(s) passed`: the 8 on `841d844`
+  (`git ls-tree origin/main tests/`) plus `test_testmon.sh`.
 
 ### 5.3 Caller verification on marginalia (real suite, before any merge)
 
@@ -657,9 +920,11 @@ Scratch branch `ci/testmon-pilot` in `KayGHD/marginalia`, from `origin/main`, ne
   `testmon: true`; `testmon-data-paths` = `tests/fixtures/*`, `tests/support/*`,
   `src/marginalia/data/*`, `src/marginalia/storage/migrations/*` (§3.7); triggers gain
   `workflow_dispatch:` and `pull_request.branches` gains `ci/testmon-pilot`.
-- `coverage-gates`' `if` gains `&& needs.test.outputs.testmon-selected != 'true'`. The real
-  diff-only flag (§4.5) is the adoption follow-up's. For verification, skipping the job on a
-  selected run proves the output is wired.
+- `coverage-gates`' `if` gains `&& needs.test.outputs.testmon-line-coverage != 'true'`. The
+  real no-ratchet flag (§4.5) is the adoption follow-up's. For verification, skipping the job on
+  record and selected runs proves the output is wired. Re-verify (after D1): the existing
+  scratch branch `ci/testmon-pilot` (`931bdaf`, `verify-steps.md`) changes its condition from
+  `testmon-selected` to `testmon-line-coverage` and pins the new branch head.
 
 Stages, each with its assertion:
 
@@ -667,11 +932,21 @@ Stages, each with its assertion:
   ci/testmon-pilot`. `workflow_dispatch` stands in for `schedule`: both map to `mode=record`
   through one code path (§4.3 step 5, unit P3/P4), and a scheduled run cannot run on a
   non-default branch (§3.6). Expect:
-  - `test` green, with the summary `testmon: recording run, whole suite`;
-  - the pytest log line `testmon: selection deactivated`;
-  - the same passed/failed/skipped counts and the same coverage total as the latest green
-    `main` run of `test` (from `gh run view --log`). A difference means testmon and
-    pytest-cov interact; stop and debug;
+  - `test` green, with no `TestmonException`. The summary reads `testmon: recording run, whole
+    suite; line coverage only, coverage floor not enforced`;
+  - the pytest log line `testmon: selection deactivated`, and the pytest command line in the
+    log contains `--cov-config=` under `_temp/kayghd-testmon/coverage.toml` and
+    `--cov-fail-under=0`;
+  - the same passed/failed/skipped counts as the latest green `main` run of `test` (from
+    `gh run view --log`). The coverage total differs by design (line-only vs combined);
+  - from the V1 `reports` artifact (`gh run download <id> -n reports`): `coverage.json` has
+    `meta.branch_coverage == false`. Its `files` key set equals the `files` key set of the
+    `coverage.json` in the latest green `main` run's `reports` artifact:
+    `jq -S '.files | keys'` on both, `diff` empty. This is the check that the derived config
+    reproduces `source` and every other selection setting (tracker item 4). A difference
+    means a key was dropped or a path resolved differently; stop and debug;
+  - `testmon-line-coverage` is `true` and `testmon-selected` is `false` (a `gh api` read of the
+    caller run's `coverage-gates` job, skipped by its `if`);
   - `gh api repos/KayGHD/marginalia/actions/caches --jq '.actions_caches[] | select(.key|startswith("kayghd-testmon-"))'`
     lists one entry, with `ref` `refs/heads/ci/testmon-pilot` and the key's date today.
     Record `size_in_bytes` in the PR description; this is the R-brief-q4 measurement.
@@ -680,9 +955,12 @@ Stages, each with its assertion:
   behaviour-neutral edit, such as a reworded log string inside that function. Open a draft PR
   against `ci/testmon-pilot`. Expect:
   - `test` green, with the summary `testmon: selected run, record from <V1 date> (0 days old);
-    coverage floor not enforced`;
-  - pytest reporting deselected tests (`N deselected`) and fewer tests run than V1;
-  - `testmon-selected` `true`, so `coverage-gates` is skipped;
+    line coverage only, coverage floor not enforced`;
+  - pytest reporting deselected tests (`N deselected`) and fewer tests run than V1, with no
+    `TestmonException`;
+  - `coverage.json` with `meta.branch_coverage == false`, and the changed module among its
+    `files` with the changed lines in `executed_lines`;
+  - `testmon-selected` and `testmon-line-coverage` both `true`, so `coverage-gates` is skipped;
   - the job time recorded beside V1's.
 - **V3 data-path PR.** Branch `ci/testmon-pilot-data` off `ci/testmon-pilot`. It changes one
   file under `tests/fixtures/` byte-neutrally, such as a trailing newline on a text fixture
@@ -691,12 +969,19 @@ Stages, each with its assertion:
   - `test` green, with the summary `testmon: whole suite — tests/fixtures/<file> matches
     testmon data path tests/fixtures/*`;
   - the same test count as V1, with no `deselected` from testmon;
-  - `coverage-gates` running and green.
+  - `coverage.json` with `meta.branch_coverage == true` (no derived config on a whole-suite run);
+  - `testmon-line-coverage` `false`, and `coverage-gates` running and green (floor and ratchet as
+    today).
 - **V4 caller without testmon.** Any existing caller run on `@v2` is unaffected by
   construction (§4.7). In addition, one marginalia PR run on the scratch branch with both `testmon`
   and `testmon-data-paths` removed (with only `testmon` removed, `Testmon plan` exits 1 by
-  design, case P1) shows no testmon step executed (all four `skipped` in `gh run view --json jobs`) and
-  `testmon-selected` `false`.
+  design, case P1) shows no testmon step executed (all four `skipped` in `gh run view --json jobs`),
+  both outputs `false`, and `coverage.json` with `meta.branch_coverage == true`.
+
+The re-verify runs V1–V4 against the branch head after the §4.9 reconcile, so it also
+exercises the merged #20 steps on a testmon caller. On the selected run (V2), its `kayghd-tested-*`
+record's `preimage.selection` is `partial` (download the artifact, `jq .preimage.selection`).
+On V3 it is `full`.
 
 Close the draft PRs, delete the three branches and delete the scratch cache entry
 (`gh cache delete <key> -R KayGHD/marginalia`) after.
@@ -714,19 +999,26 @@ Close the draft PRs, delete the three branches and delete the scratch cache entr
   with forceselect is unspiked; it is a candidate for after the measurement.
 - Recording on PR runs or on pushes (rejected in Q-B/Q-C: the record is the backstop run).
 - Refusing `-k` or node ids together with testmon (R-brief-q6: documented only).
+- Branch coverage on testmon runs: pytest-testmon refuses it (§3.3). Upstream support, or a
+  different selection tool (Q-D option D3), is not pursued.
+- Deriving a config from `.coveragerc`, `.coveragerc.toml`, `setup.cfg` or `tox.ini` coverage
+  sections: refused (§4.3a step 1). No candidate uses them.
 
 ## 7. Open design questions
 
 | # | Question | Resolution |
 |---|---|---|
-| 1 | Does `workflow_dispatch --ref ci/testmon-pilot` work when `main`'s `test.yml` has no `workflow_dispatch` trigger? The docs require the workflow "in the default branch" and do not say which ref's triggers count (§3.6). | `[unspiked — risk]`. V1 shows it. If the dispatch API returns 422, stop and ask the user to approve adding `workflow_dispatch:` to marginalia `main`'s `test.yml`. That is a one-line, behaviour-neutral caller edit, and it needs the user's approval because callers are out of scope. |
-| 2 | Do pytest-cov and testmon collection together change the coverage total on a recording run? | `[unspiked — risk]`. V1 compares the total with the latest `main` run. |
+| 1 | Does `workflow_dispatch --ref ci/testmon-pilot` work when `main`'s `test.yml` has no `workflow_dispatch` trigger? The docs require the workflow "in the default branch" and do not say which ref's triggers count (§3.6). | Resolved by V1: the dispatch was accepted with no 422 (marginalia run 49768525094, `verify-steps.md` step 1). |
+| 2 | Do pytest-cov and testmon together change the coverage result on a recording run? | Superseded by Q-D/D1. They cannot run together under branch coverage at all (§3.3). Testmon runs are line-only by design, so the total is not compared. V1 compares the measured file set instead. |
 | 3 | Does testmon's exit-5→0 conversion (§3.3) hold under xdist `-n 8` when zero tests are selected? | `[unspiked — risk]`. It is not on V2's path (V2 selects some tests). If a selected run with zero tests fails with exit 5, the fix is in `decide`/the workflow, as a follow-up finding. |
 | 4 | `.testmondata` size on the pilot | Measured in V1 (`size_in_bytes`). The research's 635 MB rust-cache warning (brief §4) is about size, not mechanism. |
-| 5 | Field name `selection` vs #20's `suite` | Settled by #20: it ships `selection: full|partial` (`skip-if-tested.sh:97`, `:338` at `a085ca2`). The remaining reconcile is the record-time selection value (§4.6). |
+| 5 | Field name `selection` vs #20's `suite` | Settled by #20: merged `841d844` ships `selection` (`skip-if-tested.sh:108`, `:345-346`). The remaining reconcile is the record-time selection value (§4.6, §4.9). |
 | 6 | Changed-file source | Resolved: `git diff HEAD^1 HEAD` after a depth-2 fetch (§4.3 step 6). |
 | 7 | Additive check | Resolved: rebaseline with an exact allow-list (§4.7). |
-| 8 | Does the marginalia runner on remote-gpu provide `job.workflow_sha`/`job.workflow_repository`? `testmon` turns on `Locate this workflow's commit`, which fails the job when either is empty (`python-test.yml:162-172`). No python-test caller sets native inputs today, so this is unexercised there (#20 spec §4.5 says the same). | `[unspiked — risk]`. V1 shows it: the `Locate` step logs `shared scripts: KayGHD/KayGHD@<40 hex>`. If it fails with `job.workflow_repository='' job.workflow_sha=''`, stop. The remedy is a runner update on remote-gpu that provides the `job` context fields, an operator task. Testmon is not usable on that runner until then, and the spec does not add a fallback. |
+| 8 | (Resolved by V1: `Locate`/`Check out the shared scripts` passed on remote-gpu, `verify-steps.md` step 2.) Does the marginalia runner on remote-gpu provide `job.workflow_sha`/`job.workflow_repository`? `testmon` turns on `Locate this workflow's commit`, which fails the job when either is empty (`python-test.yml:162-172`). No python-test caller sets native inputs today, so this is unexercised there (#20 spec §4.5 says the same). | `[unspiked — risk]`. V1 shows it: the `Locate` step logs `shared scripts: KayGHD/KayGHD@<40 hex>`. If it fails with `job.workflow_repository='' job.workflow_sha=''`, stop. The remedy is a runner update on remote-gpu that provides the `job` context fields, an operator task. Testmon is not usable on that runner until then, and the spec does not add a fallback. |
+| 9 | How do testmon runs measure coverage, given that pytest-testmon refuses branch coverage? | Resolved by the user (Q-D = D1): line-only through a derived config (§4.3a), floor and ratchet off on testmon runs (§4.5), and a second output `testmon-line-coverage` (§4.1). Mechanism spiked (§3.3, §3.8); real-suite check in V1/V2. |
+| 10 | Does testmon tolerate coverage's `patch = ["subprocess"]` (parsim)? | Toy probe passes (§3.8: both runs complete and record the subprocess-only line). It is not refused. `[unspiked on parsim — risk]`: parsim is not the pilot. Its adoption runs one record run first, and a `TestmonException` or missing subprocess coverage there is a finding for that adoption, not for this change. |
+| 11 | Does the derived config reproduce the plain run's measured file set on a real suite? | `[unspiked on a real suite — risk]`. Toy spike matches (§3.8). V1's `files` key-set comparison settles it for marginalia. |
 
 ## 8. Build sequence
 
@@ -737,6 +1029,16 @@ Close the draft PRs, delete the three branches and delete the scratch cache entr
 | 3 | `python-test.yml` edits (§4.1, §4.2); S1–S2 green; actionlint | 0.25 d |
 | 4 | Rebaseline `check-python-test-additive.sh` (§4.7); `bash tests/run.sh`; README (§4.8) | 0.5 d |
 | 5 | marginalia scratch-branch verification V1–V4 (§5.3) | 0.75 d |
+
+Phases 1–4 are done on this branch (`d0d8222`). The Q-D amendment and the #20 reconcile add:
+
+| Phase | Work | Size |
+|---|---|---|
+| 6 | `tests/test_testmon.sh`: C1–C9, D1/D1b/D1c, D4/D6/D6b/D6c and S2 updates (red); the stub `.venv/bin/python` exec-through | 0.25 d |
+| 7 | `.github/scripts/line-coverage-config.py` (§4.3a); `decide` builds `<cfg>` and emits `line-coverage` (§4.3); to green | 0.25 d |
+| 8 | `python-test.yml`: the `testmon-line-coverage` outputs (§4.1) and the pytest comment wording (§4.7 item 3); `check-python-test-additive.sh` allow-list (§4.7 item 4); README contract (§4.8); `bash tests/run.sh`, actionlint | 0.25 d |
+| 9 | Orchestrator merges `origin/main`; implementer applies §4.9 (python-test.yml order and guards, `check-skip-additive.sh` allowances, deleting `check-python-test-additive.sh`) and §4.6 (`skip-if-tested.sh` `SELECTION`, the record/upload steps in four jobs, `check-shared-steps.sh`, `test_skip_if_tested.sh` cases); `bash tests/run.sh` → 9 files | 0.5 d |
+| 10 | Re-verify V1–V4 on `ci/testmon-pilot` against the reconciled head (§5.3) | 0.25 d |
 
 ## Review triage
 
@@ -763,3 +1065,20 @@ Plan review r1 (`plan-review-r1/triage.jsonl`, reviewed at `3676099`):
 
 - p4: applied — §4.7 item 3 allows a third exact `run` replacement rewording the pytest floor comment to cover `--cov-fail-under=0` on a testmon-selected run.
 - p5: applied — §4.9 states that `pytest` has no §4.2 `if` and takes #20's guard as #20 sets it.
+
+Amendment round 2 (user answer Q-D = D1, and #20 merged as `841d844`; orchestrator brief):
+
+- round2-d1-33: applied — §3.3 bullet corrected: testmon raises `TestmonException` beside branch coverage (`testmon_core.py:916-920`; marginalia run 49768525094), plus the line-only probe.
+- round2-d1-38: applied — new §3.8 coverage.py/pytest-cov config facts (no `--cov-branch` off switch, lookup order, `.toml` parsing, cwd-relative `source`, `patch`/`parallel`, candidates' settings) with probe results.
+- round2-d1-config: applied — new §4.3a `line-coverage-config.py`: stdlib TOML copy of `[tool.coverage]` with only `run.branch = false`, round-trip verified, written to `$RUNNER_TEMP/kayghd-testmon/coverage.toml`, refusals for non-pyproject coverage config.
+- round2-d1-42: applied — §4.2/§4.3 decide: `<cfg> --cov-fail-under=0` on record and select runs with `COVERAGE=true`; new `line-coverage` output; record runs fail loud when the config cannot be derived, select runs fall back to the whole suite; summary lines say "line coverage only".
+- round2-d1-41: applied — §4.1 second output `testmon-line-coverage` (workflow and job), with the reason for two outputs rather than a changed meaning.
+- round2-d1-45: applied — §4.5 rewritten: line-only on testmon runs, floor off on record runs too, branch and floor kept on every other run; caller `coverage-gates` keys `--no-ratchet` on `testmon-line-coverage`, and what a record run's report means for it.
+- round2-d1-47: applied — §4.7 item 3 comment wording ("on a testmon run"), item 4 both outputs, and a note that the derived config needs no other workflow change.
+- round2-d1-48: applied — §4.8 README contract lines.
+- round2-d1-5: applied — §5.1 stub exec-through, D1/D1b/D1c/D4/D6/D6b/D6c/D9/S2, C1–C9; §5.2 before- and after-merge checks; §5.3 V1 file-set equality and `branch_coverage` assertions, V2/V3/V4 line/branch assertions, and `partial`/`full` record checks after the reconcile.
+- round2-d1-7: applied — §7 rows 1, 2 and 8 resolved or superseded by `verify-steps.md`; rows 9–11 added (D1, parsim `patch`, file-set reproduction).
+- round2-d1-8: applied — §8 phases 6–10; Effort and Status lines.
+- round2-20-46: applied — §4.6 re-cited against `841d844` (`skip-if-tested.sh:89-113,108,345-346,373-391,115-120`; `python-test.yml:194,249,549-574`), reconcile steps 1–5 including `check-shared-steps.sh` `PER_JOB_ENV`/`PINNED_IF`.
+- round2-20-49: applied — §4.9 rewritten as the concrete reconcile against `841d844`: conflict resolution per file, the resolved python-test.yml step order and guards, where selection enters the record, and the `check-skip-additive.sh` allowances.
+- round2-20-front: applied — frontmatter Depends on / Origin / Last revised.
