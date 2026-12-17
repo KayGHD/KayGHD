@@ -17,9 +17,11 @@
 # that tested this state" and "Record the tested state" only, `env.TESTED_JOB` (the
 # `<workflow file>:<job id>` of the job, required there), and on the record step only,
 # `env.REPORTS_ID` (python-test.yml reads the reports step's artifact id; every other job
-# sets ''). In python-test.yml the find and decide steps carry no `if`, the `if` of the
-# download, record and upload steps is pinned, and "Re-publish the PR run's reports"
-# (python-test.yml only) is pinned key for key. The cache steps' hosted-only
+# sets '') and `env.SELECTION` (python-test.yml reads the testmon selection, `full` when
+# there is none; every other job sets ''). In python-test.yml the find and decide steps
+# carry no `if`, the `if` of the download, record and upload steps is pinned, the upload
+# step's `with.name` is pinned to the record step's record-name output, and "Re-publish the
+# PR run's reports" (python-test.yml only) is pinned key for key. The cache steps' hosted-only
 # `if` also requires that the job was not skipped as already tested.
 # In rust-pyo3.yml, job `python` carries the steps "Cargo workspaces for the cache
 # (GitHub-hosted)" and "rust-cache (GitHub-hosted)", each equal key for key, `if`
@@ -187,10 +189,12 @@ PINNED_IF = {
     RECORD: "${{ success() && github.event_name == 'pull_request' }}",
     UPLOAD: (
         "${{ success() && github.event_name == 'pull_request' "
-        "&& steps.tested-find.outputs.record-name != '' }}"
+        "&& steps.tested-record.outputs.record-name != '' }}"
     ),
 }
+PINNED_NAME = {UPLOAD: "${{ steps.tested-record.outputs.record-name }}"}
 REPORTS_ID = "${{ steps.reports.outputs.artifact-id }}"
+SELECTION = "${{ steps.testmon-decide.outputs.selection || 'full' }}"
 REPUBLISH = "Re-publish the PR run's reports"
 REPUBLISH_STEP = {
     "name": REPUBLISH,
@@ -204,7 +208,7 @@ REPUBLISH_STEP = {
     },
 }
 # The env keys that differ per job, by step name.
-PER_JOB_ENV = {FIND: ("TESTED_JOB",), RECORD: ("TESTED_JOB", "REPORTS_ID")}
+PER_JOB_ENV = {FIND: ("TESTED_JOB",), RECORD: ("TESTED_JOB", "REPORTS_ID", "SELECTION")}
 
 
 def new_steps(job):
@@ -241,6 +245,12 @@ for name, want in PINNED_IF.items():
             f"python-test.yml job 'test' step {name!r} must have if: {want!r}, "
             f"got {py_new[name].get('if')!r}"
         )
+for name, want in PINNED_NAME.items():
+    if name in py_new and (py_new[name].get("with") or {}).get("name") != want:
+        failures.append(
+            f"python-test.yml job 'test' step {name!r} must have with.name: {want!r}, "
+            f"got {(py_new[name].get('with') or {}).get('name')!r}"
+        )
 if RECORD in py_new and (py_new[RECORD].get("env") or {}).get("REPORTS_ID") != REPORTS_ID:
     failures.append(
         f"python-test.yml job 'test' step {RECORD!r} env.REPORTS_ID must be {REPORTS_ID!r}"
@@ -271,6 +281,12 @@ for file_name, jobs in (
                     failures.append(
                         f"{where} step {name!r} env.REPORTS_ID must be {want_id!r}, "
                         f"got {env.get('REPORTS_ID')!r}"
+                    )
+                want_sel = SELECTION if file_name == "python-test.yml" else ""
+                if env.get("SELECTION") != want_sel:
+                    failures.append(
+                        f"{where} step {name!r} env.SELECTION must be {want_sel!r}, "
+                        f"got {env.get('SELECTION')!r}"
                     )
             if name in py_new and common(step) != common(py_new[name]):
                 failures.append(

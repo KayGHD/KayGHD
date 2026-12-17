@@ -35,8 +35,10 @@
 # record: writes $RUNNER_TEMP/kayghd-tested/out/kayghd-tested.json, the tested-state record of
 # a green pull_request job: the preimage object (the same one find keys on), the commit
 # (GITHUB_SHA), the run id and attempt as numbers, and reports_artifact_id (REPORTS_ID, a string,
-# empty when the job published no `reports`). Unlike find it fails loud (exit 1, cause on
-# stderr) when the record cannot be built.
+# empty when the job published no `reports`). The preimage's selection is "partial" when env
+# SELECTION is `partial`, else "full"; find always keys on "full". On success it appends
+# record-name (the record name of that preimage) to $GITHUB_OUTPUT, its last action. Unlike
+# find it fails loud (exit 1, cause on stderr) when the record cannot be built.
 #
 # Environment: SKIP_IF_TESTED, TESTED_JOB, TESTED_INPUTS, TESTED_MATRIX, WF_REPO, WF_SHA,
 # GH_TOKEN, DEFAULT_BRANCH, CALLER_WORKFLOW_REF, plus the runner's GITHUB_EVENT_NAME, GITHUB_REF,
@@ -84,12 +86,14 @@ missing_tool() {
 }
 
 # preimage: sets $PREIMAGE to the compact, key-sorted preimage JSON of this job's tested state
-# (no trailing newline). On failure returns 1 with the cause in $PREIMAGE_ERROR. It is called
-# without a subshell so both variables reach the caller.
+# (no trailing newline). Its selection is "partial" when env SELECTION is `partial`, else
+# "full". On failure returns 1 with the cause in $PREIMAGE_ERROR. It is called without a
+# subshell so both variables reach the caller.
 preimage() {
   PREIMAGE=""
   PREIMAGE_ERROR=""
-  local tree
+  local tree selection=full
+  [[ "${SELECTION:-}" == partial ]] && selection=partial
   if [[ -z "${WF_SHA:-}" ]]; then
     PREIMAGE_ERROR="job.workflow_sha is empty"
     return 1
@@ -104,8 +108,9 @@ preimage() {
   }
   PREIMAGE=$(jq -S -c -n \
     --arg tree "$tree" --arg repo "$WF_REPO" --arg sha "$WF_SHA" --arg job "${TESTED_JOB:-}" \
+    --arg selection "$selection" \
     --argjson inputs "${TESTED_INPUTS:-}" --argjson matrix "${TESTED_MATRIX:-}" \
-    '{v: 1, selection: "full", tree: $tree, workflow_repository: $repo, workflow_sha: $sha,
+    '{v: 1, selection: $selection, tree: $tree, workflow_repository: $repo, workflow_sha: $sha,
       job: $job, inputs: $inputs, matrix: $matrix}' 2>/dev/null) || {
     PREIMAGE_ERROR="TESTED_INPUTS or TESTED_MATRIX is not JSON"
     return 1
@@ -369,7 +374,8 @@ decide() {
   } >>"$GITHUB_OUTPUT"
 }
 
-# write_record: the record file of this job, built from the shared preimage.
+# write_record: the record file of this job, built from the shared preimage; on success its
+# last action appends record-name=<the preimage's record name> to $GITHUB_OUTPUT.
 write_record() {
   local tool dir
   if tool=$(missing_tool); then
@@ -390,6 +396,7 @@ write_record() {
     echo "skip-if-tested: cannot record: GITHUB_RUN_ID or GITHUB_RUN_ATTEMPT is not a number" >&2
     return 1
   }
+  printf 'record-name=%s\n' "$(record_name_of "$PREIMAGE")" >>"$GITHUB_OUTPUT"
 }
 
 case "${1:-}" in
