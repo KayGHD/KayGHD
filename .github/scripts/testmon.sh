@@ -3,13 +3,16 @@
 #
 #   testmon.sh <plan|decide>
 #
-# plan: from TESTMON, DATA_PATHS, INPUTS_JSON and the runner's GITHUB_EVENT_NAME, GITHUB_SHA,
-# GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, RUNNER_OS and RUNNER_ARCH, appends `mode`
-# (record | select | full), `reason`, `prefix` and `key` to $GITHUB_OUTPUT in one write, as
-# its last action. schedule and workflow_dispatch record; pull_request selects unless a
-# changed file matches a data path or a built-in force-full pattern, or the changed files
-# cannot be listed; every other event runs the whole suite. Refuses DATA_PATHS without
-# TESTMON=true and a job venv without pytest-testmon. Run from the workspace root.
+# plan: from TESTMON, DATA_PATHS, ALWAYS_RUN, INPUTS_JSON and the runner's GITHUB_EVENT_NAME,
+# GITHUB_SHA, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, RUNNER_OS and RUNNER_ARCH, appends `mode`
+# (record | select | full), `reason`, `prefix`, `key` and `always-run` to $GITHUB_OUTPUT in
+# one write, as its last action. schedule and workflow_dispatch record; pull_request selects
+# unless a changed file matches a data path or a built-in force-full pattern, or the changed
+# files cannot be listed; every other event runs the whole suite. `always-run` is the tracked
+# test files ALWAYS_RUN names, space-separated (empty when it names none), resolved on every
+# event. Refuses DATA_PATHS or ALWAYS_RUN without TESTMON=true, a job venv without
+# pytest-testmon, and an ALWAYS_RUN line that matches no tracked test file or a matched file
+# the output cannot carry. Run from the workspace root.
 #
 # decide: from MODE, REASON, PREFIX, MATCHED (the restored cache key, empty when none), COVERAGE
 # and RUNNER_TEMP, appends `selected` (true only for a selected run), `selection` (full | partial),
@@ -99,14 +102,78 @@ force_full_reason() {
   done
 }
 
+# resolve_always_run: sets always_run to the tracked test files (basename test_*.py or
+# *_test.py) that the newline-separated lines of ALWAYS_RUN name, each once, in `git ls-files`
+# order, joined by one space. A line, trimmed and without a trailing /, names a file, a glob
+# (bash rules, `*` also matches /) or a directory. With no non-blank line, always_run is empty
+# and git is not called. Dies when the tracked files cannot be listed, on the first line that
+# matches no test file, and on a matched file containing whitespace or starting with -. Never
+# call it in $(...): die must end the script.
+resolve_always_run() {
+  local line tmp err f i matched
+  local -a lines=() tracked=() tests=() picked=() files=()
+  always_run=
+  while IFS= read -r line; do
+    line=$(trim "$line")
+    if [[ -n $line ]]; then
+      lines+=("${line%/}")
+    fi
+  done <<<"${ALWAYS_RUN:-}"
+  ((${#lines[@]} > 0)) || return 0
+
+  tmp=$(mktemp)
+  if ! err=$(git -c core.quotePath=false ls-files -z 2>&1 >"$tmp"); then
+    rm -f "$tmp"
+    die "testmon-always-run: cannot list tracked files ($(one_line "$err"))"
+  fi
+  mapfile -d '' -t tracked <"$tmp"
+  rm -f "$tmp"
+  for f in "${tracked[@]}"; do
+    if [[ ${f##*/} == test_*.py || ${f##*/} == *_test.py ]]; then
+      tests+=("$f")
+    fi
+  done
+
+  for line in "${lines[@]}"; do
+    matched=false
+    for i in "${!tests[@]}"; do
+      # shellcheck disable=SC2053  # the right-hand side is a pattern on purpose
+      if [[ ${tests[i]} == $line || ${tests[i]} == $line/* ]]; then
+        picked[i]=1
+        matched=true
+      fi
+    done
+    if [[ $matched != true ]]; then
+      die "testmon-always-run: $line matches no tracked test file (test_*.py or *_test.py)"
+    fi
+  done
+
+  # the indices of a sparse array come in ascending order: git order
+  for i in "${!picked[@]}"; do
+    f=${tests[i]}
+    if [[ $f == *[[:space:]]* ]]; then
+      die "testmon-always-run: $f contains whitespace"
+    fi
+    if [[ $f == -* ]]; then
+      die "testmon-always-run: $f starts with -"
+    fi
+    files+=("$f")
+  done
+  always_run=${files[*]}
+}
+
 plan() {
   local testmon=${TESTMON:-} data_paths=${DATA_PATHS:-}
   local h today prefix key mode reason
   if [[ $testmon != true && -n $data_paths ]]; then
     die "testmon-data-paths is set but testmon is not true"
   fi
+  if [[ $testmon != true && -n ${ALWAYS_RUN:-} ]]; then
+    die "testmon-always-run is set but testmon is not true"
+  fi
   bash "$(dirname "$0")/import-check.sh" .venv/bin/python testmon ||
     die "pytest-testmon is not installed in the job venv: add pytest-testmon to [project.optional-dependencies] dev and re-lock"
+  resolve_always_run
 
   h=$(jq -S -c . <<<"$INPUTS_JSON" | sha256sum)
   prefix="kayghd-testmon-$FORMAT-$RUNNER_OS-$RUNNER_ARCH-${h:0:16}-"
@@ -133,8 +200,8 @@ plan() {
       ;;
   esac
 
-  printf 'mode=%s\nreason=%s\nprefix=%s\nkey=%s\n' \
-    "$mode" "$(one_line "$reason")" "$prefix" "$key" >>"$GITHUB_OUTPUT"
+  printf 'mode=%s\nreason=%s\nprefix=%s\nkey=%s\nalways-run=%s\n' \
+    "$mode" "$(one_line "$reason")" "$prefix" "$key" "$always_run" >>"$GITHUB_OUTPUT"
 }
 
 # emit SELECTED SELECTION LINE_COVERAGE ARGS SUMMARY: the decide outputs in one append, then the

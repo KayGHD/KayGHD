@@ -245,8 +245,8 @@ run_plan
 assert_eq 0 "$RC" "P9 exit"
 assert_eq full "$(out_value mode)" "P9 mode"
 [[ $(out_value reason) == "changed files unavailable"* ]] || fail "P9 reason: [$(out_value reason)]"
-assert_eq 4 "$(wc -l <"$GITHUB_OUTPUT")" "P9 output lines"
-grep -qvE '^(mode|reason|prefix|key)=' "$GITHUB_OUTPUT" && fail "P9 stray output line: [$(<"$GITHUB_OUTPUT")]"
+assert_eq 5 "$(wc -l <"$GITHUB_OUTPUT")" "P9 output lines"
+grep -qvE '^(mode|reason|prefix|key|always-run)=' "$GITHUB_OUTPUT" && fail "P9 stray output line: [$(<"$GITHUB_OUTPUT")]"
 teardown_sandbox
 
 # P10 the prefix hashes the inputs, not their key order
@@ -286,6 +286,138 @@ mk_pr_repo add_file tests/fixtures/ä.json
 run_plan 'DATA_PATHS=tests/fixtures/*'
 assert_eq full "$(out_value mode)" "P12 mode"
 assert_eq "tests/fixtures/ä.json matches testmon data path tests/fixtures/*" "$(out_value reason)" "P12 reason"
+teardown_sandbox
+
+# always_run_ws: a sandbox whose pull request changes src/m.py only, over a tracked tests/
+# tree of two test files under tests/arch beside a conftest, an __init__ and a helper, and two
+# top-level test files.
+always_run_ws() {
+  setup_sandbox
+  mk_venv_stub
+  local f
+  for f in tests/arch/test_g.py tests/arch/conftest.py tests/arch/__init__.py \
+    tests/arch/helper.py tests/test_identity.py tests/test_other.py; do
+    add_file "$f"
+  done
+  mk_pr_repo sh -c 'echo "x = 2" >src/m.py'
+}
+
+# assert_refused ID MESSAGE: exit 1, MESSAGE on stdout, nothing written to $GITHUB_OUTPUT.
+assert_refused() {
+  assert_eq 1 "$RC" "$1 exit"
+  assert_contains "$OUT" "$2" "$1 message"
+  assert_eq "" "$(<"$GITHUB_OUTPUT")" "$1 no outputs"
+}
+
+# A1 always-run paths without testmon: refused, nothing written
+setup_sandbox
+mk_venv_stub
+run_plan TESTMON=false ALWAYS_RUN=tests/test_a.py
+assert_refused A1 "::error::testmon-always-run is set but testmon is not true"
+teardown_sandbox
+
+# A2 a directory line names the test files under it; a padded line is trimmed; blank lines
+# are skipped
+always_run_ws
+run_plan ALWAYS_RUN=$'tests/arch/\n  tests/test_identity.py  \n\n'
+assert_eq 0 "$RC" "A2 exit"
+assert_eq select "$(out_value mode)" "A2 mode"
+assert_eq "tests/arch/test_g.py tests/test_identity.py" "$(out_value always-run)" "A2 always-run"
+teardown_sandbox
+
+# A2b a directory line without a trailing slash resolves the same
+always_run_ws
+run_plan ALWAYS_RUN=tests/arch
+assert_eq 0 "$RC" "A2b exit"
+assert_eq tests/arch/test_g.py "$(out_value always-run)" "A2b always-run"
+teardown_sandbox
+
+# A2c CRLF line endings are trimmed; the files come in git order, not line order
+always_run_ws
+run_plan ALWAYS_RUN=$'tests/test_identity.py\r\ntests/arch/\r\n'
+assert_eq 0 "$RC" "A2c exit"
+assert_eq "tests/arch/test_g.py tests/test_identity.py" "$(out_value always-run)" "A2c always-run"
+teardown_sandbox
+
+# A3 a glob crosses /; a file two lines name is listed once
+always_run_ws
+run_plan ALWAYS_RUN=$'tests/arch/*\ntests/arch/test_g.py'
+assert_eq 0 "$RC" "A3 exit"
+assert_eq tests/arch/test_g.py "$(out_value always-run)" "A3 always-run"
+teardown_sandbox
+
+# A4 a line that matches no tracked file is refused by name
+always_run_ws
+run_plan ALWAYS_RUN=$'tests/arch/\ntests/gone_test.py'
+assert_refused A4 \
+  "::error::testmon-always-run: tests/gone_test.py matches no tracked test file (test_*.py or *_test.py)"
+teardown_sandbox
+
+# A5 a tracked file that is not a test file matches nothing
+always_run_ws
+run_plan ALWAYS_RUN=tests/arch/conftest.py
+assert_refused A5 "::error::testmon-always-run: tests/arch/conftest.py matches no tracked test file"
+teardown_sandbox
+
+# A6 an untracked test file matches nothing
+setup_sandbox
+mk_venv_stub
+mk_pr_repo sh -c 'echo "x = 2" >src/m.py'
+add_file tests/test_new.py
+run_plan ALWAYS_RUN=tests/test_new.py
+assert_refused A6 "::error::testmon-always-run: tests/test_new.py matches no tracked test file"
+teardown_sandbox
+
+# A7 a matched file containing whitespace is refused
+setup_sandbox
+mk_venv_stub
+mk_pr_repo add_file 'tests/test_a b.py'
+run_plan 'ALWAYS_RUN=tests/test_a b.py'
+assert_refused A7 "::error::testmon-always-run: tests/test_a b.py contains whitespace"
+teardown_sandbox
+
+# A8 a matched file starting with - is refused
+setup_sandbox
+mk_venv_stub
+mkdir -p ./-x && : >./-x/test_y.py
+mk_pr_repo sh -c 'echo "x = 2" >src/m.py'
+run_plan 'ALWAYS_RUN=-x/*'
+assert_refused A8 "::error::testmon-always-run: -x/test_y.py starts with -"
+teardown_sandbox
+
+# A9 push and schedule validate and resolve too
+for ev in push:full schedule:record; do
+  always_run_ws
+  run_plan GITHUB_EVENT_NAME="${ev%%:*}" ALWAYS_RUN=$'tests/arch/\n  tests/test_identity.py  \n\n'
+  assert_eq 0 "$RC" "A9 ${ev%%:*} exit"
+  assert_eq "${ev#*:}" "$(out_value mode)" "A9 ${ev%%:*} mode"
+  assert_eq "tests/arch/test_g.py tests/test_identity.py" "$(out_value always-run)" \
+    "A9 ${ev%%:*} always-run"
+  teardown_sandbox
+done
+
+# A10 no always-run paths outside a git repo: an empty always-run line, no git needed
+setup_sandbox
+mk_venv_stub
+run_plan GITHUB_EVENT_NAME=schedule
+assert_eq 0 "$RC" "A10 exit"
+grep -qx 'always-run=' "$GITHUB_OUTPUT" || fail "A10 empty always-run line: [$(<"$GITHUB_OUTPUT")]"
+teardown_sandbox
+
+# A11 always-run paths outside a git repo: the tracked files cannot be listed
+setup_sandbox
+mk_venv_stub
+run_plan GITHUB_EVENT_NAME=schedule ALWAYS_RUN=tests/test_a.py
+assert_refused A11 "::error::testmon-always-run: cannot list tracked files ("
+teardown_sandbox
+
+# A12 a non-ASCII path is resolved and reported unquoted
+setup_sandbox
+mk_venv_stub
+mk_pr_repo add_file tests/ä/test_x.py
+run_plan 'ALWAYS_RUN=tests/ä/*'
+assert_eq 0 "$RC" "A12 exit"
+assert_eq tests/ä/test_x.py "$(out_value always-run)" "A12 always-run"
 teardown_sandbox
 
 # run_decide VAR=VAL...: runs `testmon.sh decide` in the workspace with a fresh record
