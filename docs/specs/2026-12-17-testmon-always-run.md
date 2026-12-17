@@ -1,6 +1,6 @@
 ---
 Date: 2026-12-17
-Last revised: 2026-12-17
+Last revised: 2026-12-17 (spec review r1: s1–s10 triaged)
 Status: Plan-ready
 Branch: feat/24-testmon-always-run
 Roadmap: KayGHD/KayGHD#24 (follows #21, `docs/specs/2026-12-16-testmon-selection.md`)
@@ -212,6 +212,11 @@ Why the helper is a script and not shell in the step: under the GPU lock the que
 two-pass exit rule (§4.5) is logic worth a unit test, which the house style keeps out of a
 driver.
 
+The background launch with `env --default-signal`, `0<&0` and a TERM/INT forward then exists
+twice: in the step's GPU path and in `testmon-passes.sh`. It stays so. Routing the no-input
+path through the script would change today's step for every `@v2` caller, which the additive
+rule forbids, and the step's copy is pinned by `check-skip-additive.sh`.
+
 ### 4.3 `testmon.sh plan`: validate and resolve
 
 Order in `plan`, after the `DATA_PATHS` refusal (`:105-107`) and before the import check:
@@ -290,6 +295,11 @@ Decisions in this table, with reasons:
   Diff coverage then sees the always-run tests' in-process lines.
 - **`selection` stays `partial`, `selected` stays `true`.** The always-run files make the run
   bigger, not whole. #20's record and the ratchet skip are unchanged.
+- **Editing the list resets selection until the next record.** `plan` hashes the whole
+  `INPUTS_JSON` into the cache prefix (`testmon.sh:111-112`), so a caller that changes its
+  `testmon-always-run` lines has no record under the new prefix, and its pull requests run the
+  whole suite until a record run saves one. That is the safe direction, and the same as for any
+  other input change; the README says so (§4.7).
 - **`testmon-data-paths` is unchanged.** A data-path hit makes `mode=full` in `plan`, `decide`
   takes the full row, both new outputs are empty, and the files run with the suite.
 - **Record and full runs:** both new outputs empty, `pytest_cmd` is today's command, one
@@ -324,13 +334,19 @@ word-split with `read -ra`, as the step splits `TESTMON_ARGS`). Run from the wor
      caller named those files to run; none running means the input or the marker expression
      is wrong. Fail loud;
    - the script exits with pass 1's status when that is non-zero (after the 5→0 rule), else
-     with pass 2's. Before exiting it logs `testmon: pass 1 exit <a>, pass 2 exit <b>`.
+     with pass 2's. Before exiting it logs `testmon: pass 1 exit <a>, pass 2 exit <b>`, the
+     statuses pytest returned, before the 5→0 rule. Before launching each pass it logs
+     `testmon: pass <k>: .venv/bin/pytest <words>`, each word through `printf %q`: pytest does
+     not print its own argv, and §5.4 reads both commands from the job log. R1 asserts both
+     command lines.
 5. Each pass is launched as `env --default-signal=INT,QUIT .venv/bin/pytest … 0<&0 &` and
    waited for, the way the step launches the GPU queue (`python-test.yml:523-530,546-549`):
    pytest keeps the step's stdin and default INT/QUIT handling although it is a background
-   job.
-6. Traps: on TERM or INT the script sends TERM to the running pytest, waits for it, and exits
-   143 or 130, without starting pass 2. Under the GPU lock the script is the queue's direct
+   job. Each status is captured as `rc=0; wait "$pid" || rc=$?`, so `set -e` never ends the
+   script on a failing pass: pass 2 and the exit rule still run.
+6. Traps: on TERM or INT the script sends TERM to the running pytest, waits for it with
+   `wait "$pid" || true` (so `set -e` cannot turn the trap's own `wait` status into the exit
+   code), and exits 143 for TERM or 130 for INT, without starting pass 2. Under the GPU lock the script is the queue's direct
    child, which `stop` signals (`python-test.yml:534-540`); without the forward, pytest would
    outlive a cancelled job.
 
@@ -371,7 +387,20 @@ contract (no issue numbers, per the docstring rules).
   (a test path in it would widen pass 2 to that path, so its tests could run twice; documented,
   not refused, as `-k` with selection is, base spec §4.8); always-run files must match
   `test_*.py` or `*_test.py`; the always-run pass takes the caller's `pytest-args` whole,
-  `-m`, `-k` and `-n` included.
+  `-m`, `-k` and `-n` included;
+- caller contract: the record key's prefix hashes every input (`toJSON(inputs)`,
+  `testmon.sh:111-112`), so editing the `testmon-always-run` list, like any input change,
+  leaves no matching record: pull requests run the whole suite until the next record run;
+- runner contract, appended to the line at `README.md:162`: when `testmon-always-run` is set,
+  `git` must be able to list the workspace's tracked files on every event (the plan step fails
+  otherwise, §4.3 step 3, where today a git fault only turns a pull request into a whole-suite
+  run), and `env` must support `--default-signal` (GNU coreutils 8.31 or later: coreutils
+  `NEWS` line 2464, in the 8.31 section), which `testmon-passes.sh` uses on every selected
+  run, not only under the GPU lock.
+
+The opt-in sentence at `README.md:139` ("a caller that sets neither input below runs the same
+steps as before") becomes "a caller that sets none of the inputs below runs the same steps as
+before", since there are three.
 
 The section is overlap-exempt (profile).
 
@@ -420,22 +449,24 @@ stub pytest appends one line per call):
 
 A stub `.venv/bin/pytest` in the sandbox appends `printf '[%s]' "$@"` plus a newline to
 `$SANDBOX/calls`, reads its exit status for call `k` from `FAKE_RC_<k>` (default 0), and, with
-`FAKE_SLEEP=1`, writes its pid to `$SANDBOX/pid`, traps TERM to write `$SANDBOX/got-term`, and
-sleeps. Common setup: `ALWAYS_RUN_PATHS=tests/test_g.py`, `ALWAYS_RUN_ARGS='--no-testmon
+`FAKE_SLEEP=1`, writes its pid to `$SANDBOX/pid`, traps TERM to write `$SANDBOX/got-term` and
+exit, and runs `sleep 30 & wait` (a shell runs a trap only once a foreground command returns,
+so a bare `sleep` would delay the trap by its whole length). Common setup: `ALWAYS_RUN_PATHS=tests/test_g.py`, `ALWAYS_RUN_ARGS='--no-testmon
 --cov-append'`, `TESTMON_ARGS='--testmon-forceselect --ignore=tests/test_g.py'`, argv
 `3 --cov --cov-report=json:coverage.json --cov-report=term-missing:skip-covered -m 'not slow' -rA`.
 
 | Id | Setup | Expected |
 |---|---|---|
-| R1 | all exits 0 | exit 0; line 1 `[--cov][--cov-report=json:coverage.json][--cov-report=term-missing:skip-covered][--testmon-forceselect][--ignore=tests/test_g.py][-m][not slow][-rA]`; line 2 `[--cov][--cov-report=json:coverage.json][--cov-report=term-missing:skip-covered][--no-testmon][--cov-append][-m][not slow][-rA][tests/test_g.py]` |
+| R1 | all exits 0 | exit 0; line 1 `[--cov][--cov-report=json:coverage.json][--cov-report=term-missing:skip-covered][--testmon-forceselect][--ignore=tests/test_g.py][-m][not slow][-rA]`; line 2 `[--cov][--cov-report=json:coverage.json][--cov-report=term-missing:skip-covered][--no-testmon][--cov-append][-m][not slow][-rA][tests/test_g.py]`; output contains the line `testmon: pass 1: .venv/bin/pytest --cov --cov-report=json:coverage.json --cov-report=term-missing:skip-covered --testmon-forceselect --ignore=tests/test_g.py -m not\ slow -rA` and the matching `testmon: pass 2: …` line (words as `printf %q` writes them), and `testmon: pass 1 exit 0, pass 2 exit 0` |
 | R2 | `FAKE_RC_1=1` | exit 1; two calls (pass 2 still runs) |
 | R3 | `FAKE_RC_2=1` | exit 1 |
-| R4 | `FAKE_RC_1=5` | exit 0; output contains `pass 1 selected no tests` |
+| R4 | `FAKE_RC_1=5` | exit 0; output contains `pass 1 selected no tests` and `testmon: pass 1 exit 5, pass 2 exit 0` (the raw status) |
 | R5 | `FAKE_RC_2=5` | exit 5; output contains `::error::testmon-always-run: the always-run pass collected no tests` |
 | R6 | `FAKE_RC_1=2`, `FAKE_RC_2=1` | exit 2 |
 | R7 | argv `0 -rA` | exit 0; line 1 `[--testmon-forceselect][--ignore=tests/test_g.py][-rA]` |
 | R8 | argv `x -rA`; argv `4 --cov`; `ALWAYS_RUN_PATHS=` | each exit 1 with the usage error; no call |
 | R9 | `FAKE_SLEEP=1`; the script started in the background, TERM sent to it once `$SANDBOX/pid` exists | script exits 143; `$SANDBOX/got-term` exists; `calls` has one line |
+| R9b | as R9, the script launched as `env --default-signal=INT bash …/testmon-passes.sh … &` (a background job of a non-interactive shell starts with INT ignored, and bash cannot trap a signal ignored on entry), INT sent in place of TERM | script exits 130; `$SANDBOX/got-term` exists (pytest gets TERM); `calls` has one line |
 | R10 | `echo hello \|` the script, stub also copies stdin to `$SANDBOX/stdin` | `$SANDBOX/stdin` is `hello` (stdin reaches pass 1) |
 
 ### 5.3 Static checks
@@ -468,26 +499,36 @@ skipped on `testmon-line-coverage == 'true'`) plus:
   invocation; the always-run ids appear once, as in W0; the summary has no always-run line.
 - **W2 selected PR:** a behaviour-neutral edit inside a function body of a `src/marginalia`
   module that W1's `coverage.json` lists as executed (base spec V2 rule). Expect: the summary's
-  second testmon line lists the resolved files; the log shows two pytest command lines, the
-  first with `--ignore=tests/test_architecture/…` words, the second with `--no-testmon
-  --cov-append` and the paths last; each always-run test id appears exactly once in the job's
+  second testmon line lists the resolved files; the log shows the script's two
+  `testmon: pass <k>: .venv/bin/pytest …` lines (§4.5), the first with
+  `--ignore=tests/test_architecture/…` words, the second with `--no-testmon --cov-append` and
+  the paths last; each always-run test id appears exactly once in the job's
   `-rA` lines, after pass 1's summary line; `coverage.json` has `meta.branch_coverage ==
   false`; outputs line `testmon-selected=true`; the #20 record's `preimage.selection` is
   `partial`. Record pass 2's wall time (its pytest timing line), since xdist start-up on a few
   files is not measured anywhere else.
 - **W3 the missed failure (positive control):** a PR, stacked on W2's, that breaks one
-  architecture guard from a `src/` change only, e.g. a function-body
-  `import transformers` in a `src/marginalia` module, which
-  `tests/test_architecture/test_no_worker_side_imports.py` refuses. It is a selected run (no
-  force-full path). Expect the job red, the failing test reported by pass 2, and
-  `testmon: pass 1 exit <a>, pass 2 exit 1` in the log. Without this change that PR was green
-  (the issue's reproduction).
+  architecture guard from a `src/` change only: `import transformers` under an `if False:` in
+  a function body of a `src/marginalia` module, which
+  `tests/test_architecture/test_no_worker_side_imports.py` refuses (its scan is `ast.walk`,
+  which descends into function bodies and dead branches: that file's `:94`, and its control
+  case `"def f():\n    import torch\n"` at `:161`). The branch never runs, so no selected
+  test meets a `ModuleNotFoundError` (transformers is not in marginalia's light client env).
+  It is a selected run (no force-full path). Expect the job red, the failing test reported by
+  pass 2, and exactly `testmon: pass 1 exit 0, pass 2 exit 1` in the log: pass 1 green and
+  pass 2 red is what proves the always-run pass caught it. Any other pair makes W3
+  inconclusive; stop and debug. Without this change that PR was green (the issue's
+  reproduction).
 - **W4 data-path PR:** as base spec V3. Expect one pytest invocation, no `--ignore`, the
   always-run ids once, and both new decide outputs empty.
 
+The pilot's two lines are a representative set, not the adoption's list: marginalia has
+source-reading guards outside `tests/test_architecture`, and which files its always-run list
+names is marginalia#506's to settle.
+
 Close the PRs, delete the branches and the scratch cache entry afterwards. marginalia runs
 without `gpu-lock`, so the GPU-lock branch of the step is covered by S1–S3 (same
-`pytest_cmd`), R9–R10 and the additive check's text pin, not by a caller run.
+`pytest_cmd`), R9, R9b, R10 and the additive check's text pin, not by a caller run.
 
 ## 6. Out of scope
 
@@ -515,7 +556,7 @@ Every question the issue and the brief list is settled; none blocks the plan.
 | 9 | Coverage of pass 2 | `--cov-append`, same line-only config, `--cov-fail-under=0`; `coverage.json` is rewritten from both passes (§4.4, §3.5). |
 | 10 | `-m` and `pytest-args` in pass 2 | Applied whole; a test path in `pytest-args` is a documented caller-contract item, not refused (§4.7). |
 | 11 | Pass 1 selects nothing (exit 5) | Counts as passed; pass 2 decides (§4.5, R4). Pass 2 exit 5 fails the job (R5). |
-| 12 | Does adding the input change `toJSON(inputs)`, and so every testmon caller's record prefix? | Not verified whether defaulted inputs appear in `toJSON(inputs)`. If they do, every testmon caller runs full PRs until its next record, which is the safe direction. No caller sets `testmon: true` today (§3.6), so it affects none. |
+| 12 | Does adding the input change `toJSON(inputs)`, and so every testmon caller's record prefix? | Not verified whether defaulted inputs appear in `toJSON(inputs)`. If they do, every testmon caller runs full PRs until its next record, which is the safe direction. No caller sets `testmon: true` today (§3.6), so it affects none. Editing a caller's always-run list later has the same effect, by design (§4.4), and the README says so (§4.7). |
 
 ## 8. Build sequence
 
@@ -523,9 +564,24 @@ Every question the issue and the brief list is settled; none blocks the plan.
 |---|---|---|
 | 1 | `tests/test_testmon.sh`: A1–A11, P9 change, E1–E5, D6d change, S3 (red) | 0.25 d |
 | 2 | `testmon.sh` `plan` (§4.3) and `decide` (§4.4), header comment updated; to green | 0.5 d |
-| 3 | `tests/test_testmon_passes.sh` R1–R10 (red), then `.github/scripts/testmon-passes.sh` (§4.5) to green | 0.5 d |
+| 3 | `tests/test_testmon_passes.sh` R1–R10 and R9b (red), then `.github/scripts/testmon-passes.sh` (§4.5) to green | 0.5 d |
 | 4 | `python-test.yml` (§4.1, §4.2); `check-skip-additive.sh` (§4.6) with the negative probe; README (§4.7); `bash tests/run.sh`; actionlint | 0.25 d |
 | 5 | Caller verification W0–W4 (§5.4) | 0.5 d |
 
 Corpus research: skipped. The brief's `Corpora:` line is `none`, and the profile's
 `research_corpora` is `[]`.
+
+## Review triage
+
+Spec review r1 (`spec-review-r1/triage.jsonl`, reviewed at `ab44495`; rulings in `design-rulings.md`; s1..s10 = kept rows in order):
+
+- s1: applied — §4.5 step 4 logs each pass's command (`printf %q`) before launch and the raw statuses; §5.2 R1 and R4 assert the lines; §5.4 W2 reads them.
+- s2: applied — §4.7 rewords the opt-in sentence at `README.md:139` for three inputs.
+- s3: applied — §4.4 bullet "Editing the list resets selection until the next record" (`testmon.sh:111-112`); §4.7 caller-contract line; §7 row 12.
+- s4: applied — §4.5 step 5 `rc=0; wait "$pid" || rc=$?`, step 6 trap `wait "$pid" || true` and 130 for INT; §5.2 R9b (launched with `env --default-signal=INT`, since a background job of a non-interactive shell starts with INT ignored).
+- s5: applied — §5.2 stub runs `sleep 30 & wait` and exits from its TERM trap.
+- s6: applied — §5.4 W3 puts the import under `if False:` in a function body (the guard's `ast.walk`, marginalia `test_no_worker_side_imports.py:94`, control `:161`) and requires exactly `pass 1 exit 0, pass 2 exit 1`.
+- s7: applied — §4.7 runner contract names `env --default-signal`, GNU coreutils 8.31 or later (coreutils `NEWS` line 2464, 8.31 section).
+- s8: applied — §4.7 runner contract: `git` must list tracked files on every event when the input is set.
+- s9: applied — §5.4 note: the pilot's two lines are representative; the adoption's list is marginalia#506's (DEFER).
+- s10: applied — §4.2 paragraph on why the background-launch pattern stays in both places (ACCEPT-AS-IS).
