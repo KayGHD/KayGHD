@@ -194,6 +194,24 @@ assert_eq full "$(out_value mode)" "P7e mode"
 assert_eq "src/lib.rs matches built-in force-full pattern *.rs" "$(out_value reason)" "P7e reason"
 teardown_sandbox
 
+# P7f a nested Cargo.toml, then Cargo.lock, forces a full run
+setup_sandbox
+mk_venv_stub
+mk_pr_repo add_file bindings/Cargo.toml
+run_plan
+assert_eq full "$(out_value mode)" "P7f Cargo.toml mode"
+assert_eq "bindings/Cargo.toml matches built-in force-full pattern */Cargo.toml" \
+  "$(out_value reason)" "P7f Cargo.toml reason"
+teardown_sandbox
+setup_sandbox
+mk_venv_stub
+mk_pr_repo add_file Cargo.lock
+run_plan
+assert_eq full "$(out_value mode)" "P7f Cargo.lock mode"
+assert_eq "Cargo.lock matches built-in force-full pattern Cargo.lock" \
+  "$(out_value reason)" "P7f Cargo.lock reason"
+teardown_sandbox
+
 # P8 a source-only change selects
 setup_sandbox
 mk_venv_stub
