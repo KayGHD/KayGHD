@@ -128,8 +128,9 @@ on:
           With testmon, newline-separated paths or globs of test files that testmon cannot
           select (tests that read source as text, tests that run code only in a child
           process). On a selected run they run in a second pytest pass without testmon;
-          on every other run they run with the suite. Bash pattern rules: * also matches /,
-          and a directory names the test files under it.
+          on every other run they run with the suite when it collects them (keep them under
+          the caller's testpaths). Bash pattern rules: * also matches /, and a directory
+          names the test files under it.
         required: false
         type: string
         default: ''

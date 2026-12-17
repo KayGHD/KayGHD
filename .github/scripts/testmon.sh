@@ -17,17 +17,18 @@
 # decide: from MODE, REASON, PREFIX, MATCHED (the restored cache key, empty when none), COVERAGE,
 # ALWAYS_RUN_FILES (space-separated, default empty) and RUNNER_TEMP, appends `selected` (true only
 # for a selected run), `selection` (full | partial), `line-coverage` (true | false), `pytest-args`,
-# `always-run-args` and `always-run-paths` to $GITHUB_OUTPUT in one write, then one summary line
-# to $GITHUB_STEP_SUMMARY. A selected run with ALWAYS_RUN_FILES adds --ignore=<file> per file to
-# `pytest-args`, sets `always-run-args` (--no-testmon, plus --cov-append and the coverage
-# arguments with COVERAGE=true) and `always-run-paths`, and a second summary line naming them;
-# every other run leaves both outputs empty. A record run passes --testmon-noselect; a select run passes
-# --testmon-forceselect only when MATCHED is a record of PREFIX at most MAX_AGE_DAYS old and
-# .testmondata exists; every other case runs the whole suite with no testmon argument. With
-# COVERAGE=true a record or select run also passes --cov-config (a line-only copy of the
-# pyproject coverage settings, derived into $RUNNER_TEMP) and --cov-fail-under=0, and
-# line-coverage is true. Only a record run whose line-only config cannot be derived exits
-# non-zero; every other case exits 0, a select run that cannot derive it runs the whole suite.
+# `always-run-args` and `always-run-paths` to $GITHUB_OUTPUT in one write, then its summary line
+# to $GITHUB_STEP_SUMMARY (two on a selected run with ALWAYS_RUN_FILES). Such a run adds
+# --ignore=<file> per file to `pytest-args`, sets `always-run-args` (--no-testmon, plus
+# --cov-append and the coverage arguments with COVERAGE=true) and `always-run-paths`, and writes
+# a second summary line naming the files; every other run leaves both outputs empty. A record
+# run passes --testmon-noselect; a select run passes --testmon-forceselect only when MATCHED is
+# a record of PREFIX at most MAX_AGE_DAYS old and .testmondata exists; every other case runs the
+# whole suite with no testmon argument. With COVERAGE=true a record or select run also passes
+# --cov-config (a line-only copy of the pyproject coverage settings, derived into
+# $RUNNER_TEMP) and --cov-fail-under=0, and line-coverage is true. Only a record run whose
+# line-only config cannot be derived exits non-zero; every other case exits 0, a select run
+# that cannot derive it runs the whole suite.
 set -euo pipefail
 
 # A restored record older than this many days is not selected from.

@@ -29,8 +29,10 @@
 #       on.workflow_call.inputs are unchanged, except that python-test.yml's
 #       on.workflow_call.outputs and job `test`'s outputs equal their fixed testmon mappings
 # Every failure line starts with the workflow file name.
-# BASELINE stays the pre-testmon commit: a later testmon change grows the allow-lists below
-# against it, and a change to any other part of these workflows retires this check.
+# BASELINE stays 5bf399f, the commit before skip-if-tested and testmon: a later testmon change
+# grows the allow-lists below against it.
+# The next change to any of the three workflows rebaselines BASELINE to its own pre-change
+# commit, or retires this check.
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -119,8 +121,9 @@ testmon-always-run:
     With testmon, newline-separated paths or globs of test files that testmon cannot
     select (tests that read source as text, tests that run code only in a child
     process). On a selected run they run in a second pytest pass without testmon;
-    on every other run they run with the suite. Bash pattern rules: * also matches /,
-    and a directory names the test files under it.
+    on every other run they run with the suite when it collects them (keep them under
+    the caller's testpaths). Bash pattern rules: * also matches /, and a directory
+    names the test files under it.
   required: false
   type: string
   default: ''
