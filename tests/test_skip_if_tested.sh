@@ -108,11 +108,6 @@ run_find() {
   run_capture bash "$SCRIPT" find
 }
 
-# out_value NAME: the value of the last NAME=... line of $GITHUB_OUTPUT.
-out_value() {
-  sed -n "s/^$1=//p" "$GITHUB_OUTPUT" | tail -n 1
-}
-
 # run_decide [NAME=VALUE...]: runs `decide` with the outputs of the last `find` (in
 # $GITHUB_OUTPUT) under the env names the workflow step gives them, FIND_OUTCOME and
 # DOWNLOAD_OUTCOME `success`, each overridden by a NAME=VALUE argument; then a fresh

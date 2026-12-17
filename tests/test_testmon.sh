@@ -77,14 +77,9 @@ run_plan() {
     "$@" bash "$SCRIPT" plan
 }
 
-# out KEY: the value of KEY in $GITHUB_OUTPUT.
-out() {
-  sed -n "s/^$1=//p" "$GITHUB_OUTPUT"
-}
-
 # assert_prefix_shape ID: the prefix output has the documented shape.
 assert_prefix_shape() {
-  [[ $(out prefix) =~ $PREFIX_RE ]] || fail "$1 prefix shape: [$(out prefix)]"
+  [[ $(out_value prefix) =~ $PREFIX_RE ]] || fail "$1 prefix shape: [$(out_value prefix)]"
 }
 
 # P1 data paths without testmon: refused, nothing written
@@ -110,10 +105,10 @@ setup_sandbox
 mk_venv_stub
 run_plan GITHUB_EVENT_NAME=schedule FAKE_TODAY=20261216
 assert_eq 0 "$RC" "P3 exit"
-assert_eq record "$(out mode)" "P3 mode"
-assert_eq "recording run (schedule)" "$(out reason)" "P3 reason"
+assert_eq record "$(out_value mode)" "P3 mode"
+assert_eq "recording run (schedule)" "$(out_value reason)" "P3 reason"
 assert_prefix_shape P3
-assert_eq "$(out prefix)20261216-42-1" "$(out key)" "P3 key"
+assert_eq "$(out_value prefix)20261216-42-1" "$(out_value key)" "P3 key"
 teardown_sandbox
 
 # P4 workflow_dispatch records
@@ -121,7 +116,7 @@ setup_sandbox
 mk_venv_stub
 run_plan GITHUB_EVENT_NAME=workflow_dispatch
 assert_eq 0 "$RC" "P4 exit"
-assert_eq record "$(out mode)" "P4 mode"
+assert_eq record "$(out_value mode)" "P4 mode"
 teardown_sandbox
 
 # P5 any other event runs the whole suite
@@ -129,8 +124,8 @@ setup_sandbox
 mk_venv_stub
 run_plan GITHUB_EVENT_NAME=push
 assert_eq 0 "$RC" "P5 exit"
-assert_eq full "$(out mode)" "P5 mode"
-assert_eq "push runs the whole suite" "$(out reason)" "P5 reason"
+assert_eq full "$(out_value mode)" "P5 mode"
+assert_eq "push runs the whole suite" "$(out_value reason)" "P5 reason"
 teardown_sandbox
 
 # P6 a changed file under a data path, the data path padded with blanks
@@ -139,8 +134,8 @@ mk_venv_stub
 mk_pr_repo add_file tests/fixtures/a/b.pdf
 run_plan DATA_PATHS=$'  tests/fixtures/*  \n'
 assert_eq 0 "$RC" "P6 exit"
-assert_eq full "$(out mode)" "P6 mode"
-assert_eq "tests/fixtures/a/b.pdf matches testmon data path tests/fixtures/*" "$(out reason)" "P6 reason"
+assert_eq full "$(out_value mode)" "P6 mode"
+assert_eq "tests/fixtures/a/b.pdf matches testmon data path tests/fixtures/*" "$(out_value reason)" "P6 reason"
 teardown_sandbox
 
 # P6b a built-in force-full match names itself, not a data path
@@ -149,8 +144,8 @@ mk_venv_stub
 mk_pr_repo add_file uv.lock
 run_plan
 assert_eq 0 "$RC" "P6b exit"
-assert_eq full "$(out mode)" "P6b mode"
-assert_eq "uv.lock matches built-in force-full pattern uv.lock" "$(out reason)" "P6b reason"
+assert_eq full "$(out_value mode)" "P6b mode"
+assert_eq "uv.lock matches built-in force-full pattern uv.lock" "$(out_value reason)" "P6b reason"
 teardown_sandbox
 
 # P7 a nested conftest.py forces a full run
@@ -158,8 +153,8 @@ setup_sandbox
 mk_venv_stub
 mk_pr_repo add_file pkg/conftest.py
 run_plan
-assert_eq full "$(out mode)" "P7 mode"
-assert_contains "$(out reason)" "*/conftest.py" "P7 reason"
+assert_eq full "$(out_value mode)" "P7 mode"
+assert_contains "$(out_value reason)" "*/conftest.py" "P7 reason"
 teardown_sandbox
 
 # P7b uv.lock forces a full run
@@ -167,8 +162,8 @@ setup_sandbox
 mk_venv_stub
 mk_pr_repo add_file uv.lock
 run_plan
-assert_eq full "$(out mode)" "P7b mode"
-assert_contains "$(out reason)" "uv.lock" "P7b reason"
+assert_eq full "$(out_value mode)" "P7b mode"
+assert_contains "$(out_value reason)" "uv.lock" "P7b reason"
 teardown_sandbox
 
 # P7c a nested pyproject.toml forces a full run
@@ -176,8 +171,8 @@ setup_sandbox
 mk_venv_stub
 mk_pr_repo add_file sub/pyproject.toml
 run_plan
-assert_eq full "$(out mode)" "P7c mode"
-assert_contains "$(out reason)" "*/pyproject.toml" "P7c reason"
+assert_eq full "$(out_value mode)" "P7c mode"
+assert_contains "$(out_value reason)" "*/pyproject.toml" "P7c reason"
 teardown_sandbox
 
 # P7d .coveragerc forces a full run
@@ -185,8 +180,8 @@ setup_sandbox
 mk_venv_stub
 mk_pr_repo add_file .coveragerc
 run_plan
-assert_eq full "$(out mode)" "P7d mode"
-assert_contains "$(out reason)" ".coveragerc" "P7d reason"
+assert_eq full "$(out_value mode)" "P7d mode"
+assert_contains "$(out_value reason)" ".coveragerc" "P7d reason"
 teardown_sandbox
 
 # P7e a Rust source forces a full run: testmon cannot see compiled code
@@ -195,8 +190,8 @@ mk_venv_stub
 mk_pr_repo add_file src/lib.rs
 run_plan
 assert_eq 0 "$RC" "P7e exit"
-assert_eq full "$(out mode)" "P7e mode"
-assert_eq "src/lib.rs matches built-in force-full pattern *.rs" "$(out reason)" "P7e reason"
+assert_eq full "$(out_value mode)" "P7e mode"
+assert_eq "src/lib.rs matches built-in force-full pattern *.rs" "$(out_value reason)" "P7e reason"
 teardown_sandbox
 
 # P8 a source-only change selects
@@ -205,9 +200,9 @@ mk_venv_stub
 mk_pr_repo sh -c 'echo "x = 2" >src/m.py'
 run_plan
 assert_eq 0 "$RC" "P8 exit"
-assert_eq select "$(out mode)" "P8 mode"
+assert_eq select "$(out_value mode)" "P8 mode"
 assert_prefix_shape P8
-[[ $(out key) == "$(out prefix)"?* ]] || fail "P8 key begins with prefix: [$(out key)]"
+[[ $(out_value key) == "$(out_value prefix)"?* ]] || fail "P8 key begins with prefix: [$(out_value key)]"
 teardown_sandbox
 
 # P8b data paths of blank lines only match nothing
@@ -216,7 +211,7 @@ mk_venv_stub
 mk_pr_repo sh -c 'echo "x = 2" >src/m.py'
 run_plan DATA_PATHS=$'\n   \n'
 assert_eq 0 "$RC" "P8b exit"
-assert_eq select "$(out mode)" "P8b mode"
+assert_eq select "$(out_value mode)" "P8b mode"
 teardown_sandbox
 
 # P9 no first parent and no origin to fetch it from: a full run, never a failure
@@ -230,8 +225,8 @@ git add -A
 git commit -q -m only
 run_plan
 assert_eq 0 "$RC" "P9 exit"
-assert_eq full "$(out mode)" "P9 mode"
-[[ $(out reason) == "changed files unavailable"* ]] || fail "P9 reason: [$(out reason)]"
+assert_eq full "$(out_value mode)" "P9 mode"
+[[ $(out_value reason) == "changed files unavailable"* ]] || fail "P9 reason: [$(out_value reason)]"
 assert_eq 4 "$(wc -l <"$GITHUB_OUTPUT")" "P9 output lines"
 grep -qvE '^(mode|reason|prefix|key)=' "$GITHUB_OUTPUT" && fail "P9 stray output line: [$(<"$GITHUB_OUTPUT")]"
 teardown_sandbox
@@ -241,7 +236,7 @@ prefix_for() {
   setup_sandbox
   mk_venv_stub
   run_plan GITHUB_EVENT_NAME=push "INPUTS_JSON=$1"
-  out prefix
+  out_value prefix
   teardown_sandbox
 }
 p_ab=$(prefix_for '{"a":1,"b":"x"}')
@@ -262,8 +257,8 @@ mk_venv_stub
 add_file tests/fixtures/x.json
 mk_pr_repo sh -c 'mkdir -p data && git mv tests/fixtures/x.json data/x.json'
 run_plan 'DATA_PATHS=tests/fixtures/*'
-assert_eq full "$(out mode)" "P11 mode"
-assert_eq "tests/fixtures/x.json matches testmon data path tests/fixtures/*" "$(out reason)" "P11 reason"
+assert_eq full "$(out_value mode)" "P11 mode"
+assert_eq "tests/fixtures/x.json matches testmon data path tests/fixtures/*" "$(out_value reason)" "P11 reason"
 teardown_sandbox
 
 # P12 a non-ASCII path is matched and reported unquoted
@@ -271,8 +266,8 @@ setup_sandbox
 mk_venv_stub
 mk_pr_repo add_file tests/fixtures/ä.json
 run_plan 'DATA_PATHS=tests/fixtures/*'
-assert_eq full "$(out mode)" "P12 mode"
-assert_eq "tests/fixtures/ä.json matches testmon data path tests/fixtures/*" "$(out reason)" "P12 reason"
+assert_eq full "$(out_value mode)" "P12 mode"
+assert_eq "tests/fixtures/ä.json matches testmon data path tests/fixtures/*" "$(out_value reason)" "P12 reason"
 teardown_sandbox
 
 # run_decide VAR=VAL...: runs `testmon.sh decide` in the workspace with a fresh record
@@ -285,10 +280,10 @@ run_decide() {
 # assert_decision ID SELECTED SELECTION LINECOV ARGS SUMMARY: the outputs and the summary line.
 assert_decision() {
   assert_eq 0 "$RC" "$1 exit"
-  assert_eq "$2" "$(out selected)" "$1 selected"
-  assert_eq "$3" "$(out selection)" "$1 selection"
-  assert_eq "$4" "$(out line-coverage)" "$1 line-coverage"
-  assert_eq "$5" "$(out pytest-args)" "$1 pytest-args"
+  assert_eq "$2" "$(out_value selected)" "$1 selected"
+  assert_eq "$3" "$(out_value selection)" "$1 selection"
+  assert_eq "$4" "$(out_value line-coverage)" "$1 line-coverage"
+  assert_eq "$5" "$(out_value pytest-args)" "$1 pytest-args"
   assert_eq "$6" "$(<"$GITHUB_STEP_SUMMARY")" "$1 summary"
 }
 
@@ -399,10 +394,10 @@ decide_ws touch .testmondata
 printf '[coverage:run]\nbranch = True\n' >setup.cfg
 run_decide MODE=select "MATCHED=${DPFX}20261208-1-1"
 assert_eq 0 "$RC" "D6b exit"
-assert_eq false "$(out selected)" "D6b selected"
-assert_eq full "$(out selection)" "D6b selection"
-assert_eq false "$(out line-coverage)" "D6b line-coverage"
-assert_eq "" "$(out pytest-args)" "D6b pytest-args"
+assert_eq false "$(out_value selected)" "D6b selected"
+assert_eq full "$(out_value selection)" "D6b selection"
+assert_eq false "$(out_value line-coverage)" "D6b line-coverage"
+assert_eq "" "$(out_value pytest-args)" "D6b pytest-args"
 assert_contains "$(<"$GITHUB_STEP_SUMMARY")" \
   "testmon: whole suite — cannot derive a line-only coverage config: " "D6b summary"
 assert_contains "$(<"$GITHUB_STEP_SUMMARY")" setup.cfg "D6b names the file"
@@ -414,9 +409,9 @@ decide_ws touch .testmondata
 mkdir "$SANDBOX/run ner"
 run_decide MODE=select "RUNNER_TEMP=$SANDBOX/run ner" "MATCHED=${DPFX}20261208-1-1"
 assert_eq 0 "$RC" "D6c exit"
-assert_eq false "$(out selected)" "D6c selected"
-assert_eq false "$(out line-coverage)" "D6c line-coverage"
-assert_eq "" "$(out pytest-args)" "D6c pytest-args"
+assert_eq false "$(out_value selected)" "D6c selected"
+assert_eq false "$(out_value line-coverage)" "D6c line-coverage"
+assert_eq "" "$(out_value pytest-args)" "D6c pytest-args"
 assert_contains "$(<"$GITHUB_STEP_SUMMARY")" \
   "testmon: whole suite — cannot derive a line-only coverage config: " "D6c summary"
 assert_contains "$(<"$GITHUB_STEP_SUMMARY")" whitespace "D6c names whitespace"
@@ -428,8 +423,8 @@ decide_ws touch .testmondata
 printf '[tool.coverage.run\nsource = \n' >pyproject.toml
 run_decide MODE=select "MATCHED=${DPFX}20261208-1-1"
 assert_eq 0 "$RC" "D6d exit"
-assert_eq false "$(out selected)" "D6d selected"
-assert_eq full "$(out selection)" "D6d selection"
+assert_eq false "$(out_value selected)" "D6d selected"
+assert_eq full "$(out_value selection)" "D6d selection"
 assert_eq 1 "$(wc -l <"$GITHUB_STEP_SUMMARY")" "D6d summary lines"
 assert_eq 4 "$(wc -l <"$GITHUB_OUTPUT")" "D6d output lines"
 assert_contains "$(<"$GITHUB_STEP_SUMMARY")" \
@@ -451,7 +446,7 @@ run_decide MODE=select MATCHED=other-prefix-20261208-1-1
 assert_decision D7b false full false "" \
   "testmon: whole suite — unreadable record key other-prefix-20261208-1-1"
 run_decide MODE=select "MATCHED=${DPFX}20261399-1-1"
-[[ $(out selected | tail -1) == false ]] || fail "D7b impossible date selected"
+[[ $(out_value selected) == false ]] || fail "D7b impossible date selected"
 teardown_sandbox
 
 # D8 the restored record has no database

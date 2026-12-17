@@ -69,6 +69,11 @@ run_capture() {
   RC=$?
 }
 
+# out_value NAME: the value of the last NAME=... line of $GITHUB_OUTPUT.
+out_value() {
+  sed -n "s/^$1=//p" "$GITHUB_OUTPUT" | tail -n 1
+}
+
 # extract_run WORKFLOW STEP_NAME DEST: writes the run body of job test's step STEP_NAME in
 # WORKFLOW to DEST; fails when no step has that name.
 extract_run() {
