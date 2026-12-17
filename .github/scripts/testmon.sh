@@ -154,13 +154,18 @@ whole_suite() {
 # line saying why and returns 1.
 derive_config() {
   local err
-  if [[ ${RUNNER_TEMP:-} == *[[:space:]]* ]]; then
+  if [[ -z ${RUNNER_TEMP:-} ]]; then
+    echo "\$RUNNER_TEMP is empty or unset"
+    return 1
+  fi
+  if [[ $RUNNER_TEMP == *[[:space:]]* ]]; then
     echo "\$RUNNER_TEMP contains whitespace"
     return 1
   fi
   if ! err=$(.venv/bin/python "$(dirname "$0")/line-coverage-config.py" pyproject.toml \
     "$RUNNER_TEMP/kayghd-testmon/coverage.toml" 2>&1 >/dev/null); then
-    one_line "$err"
+    err=$(one_line "$err")
+    echo "${err:-line-coverage-config.py exited without a reason}"
     return 1
   fi
 }

@@ -348,6 +348,34 @@ assert_contains "$OUT" "whitespace" "D1d names whitespace"
 assert_eq "" "$(<"$GITHUB_OUTPUT")" "D1d output"
 teardown_sandbox
 
+# D1e an empty or unset RUNNER_TEMP is refused by name
+setup_sandbox
+decide_ws
+run_decide MODE=record RUNNER_TEMP=
+assert_eq 1 "$RC" "D1e empty exit"
+assert_contains "$OUT" \
+  "::error::testmon: cannot derive a line-only coverage config: \$RUNNER_TEMP is empty or unset" \
+  "D1e empty error"
+assert_eq "" "$(<"$GITHUB_OUTPUT")" "D1e empty output"
+run_capture env -u RUNNER_TEMP FAKE_TODAY=20261216 MODE=record COVERAGE=true bash "$SCRIPT" decide
+assert_eq 1 "$RC" "D1e unset exit"
+assert_contains "$OUT" \
+  "::error::testmon: cannot derive a line-only coverage config: \$RUNNER_TEMP is empty or unset" \
+  "D1e unset error"
+assert_not_contains "$OUT" "unbound variable" "D1e unset no shell error"
+teardown_sandbox
+
+# D1f a config script that fails without a word still gives a reason
+setup_sandbox
+decide_ws
+printf '#!/bin/sh\nexit 3\n' >.venv/bin/python
+run_decide MODE=record
+assert_eq 1 "$RC" "D1f exit"
+assert_contains "$OUT" \
+  "::error::testmon: cannot derive a line-only coverage config: line-coverage-config.py exited without a reason" \
+  "D1f error"
+teardown_sandbox
+
 # D2 a full run carries the plan's reason
 setup_sandbox
 decide_ws
@@ -398,8 +426,8 @@ assert_eq false "$(out_value selected)" "D6b selected"
 assert_eq full "$(out_value selection)" "D6b selection"
 assert_eq false "$(out_value line-coverage)" "D6b line-coverage"
 assert_eq "" "$(out_value pytest-args)" "D6b pytest-args"
-assert_contains "$(<"$GITHUB_STEP_SUMMARY")" \
-  "testmon: whole suite — cannot derive a line-only coverage config: " "D6b summary"
+[[ $(<"$GITHUB_STEP_SUMMARY") == "testmon: whole suite — cannot derive a line-only coverage config: "* ]] ||
+  fail "D6b summary prefix: [$(<"$GITHUB_STEP_SUMMARY")]"
 assert_contains "$(<"$GITHUB_STEP_SUMMARY")" setup.cfg "D6b names the file"
 teardown_sandbox
 
@@ -410,10 +438,11 @@ mkdir "$SANDBOX/run ner"
 run_decide MODE=select "RUNNER_TEMP=$SANDBOX/run ner" "MATCHED=${DPFX}20261208-1-1"
 assert_eq 0 "$RC" "D6c exit"
 assert_eq false "$(out_value selected)" "D6c selected"
+assert_eq full "$(out_value selection)" "D6c selection"
 assert_eq false "$(out_value line-coverage)" "D6c line-coverage"
 assert_eq "" "$(out_value pytest-args)" "D6c pytest-args"
-assert_contains "$(<"$GITHUB_STEP_SUMMARY")" \
-  "testmon: whole suite — cannot derive a line-only coverage config: " "D6c summary"
+[[ $(<"$GITHUB_STEP_SUMMARY") == "testmon: whole suite — cannot derive a line-only coverage config: "* ]] ||
+  fail "D6c summary prefix: [$(<"$GITHUB_STEP_SUMMARY")]"
 assert_contains "$(<"$GITHUB_STEP_SUMMARY")" whitespace "D6c names whitespace"
 teardown_sandbox
 
@@ -454,6 +483,15 @@ setup_sandbox
 decide_ws
 run_decide MODE=select "MATCHED=${DPFX}20261208-1-1"
 assert_decision D8 false full false "" \
+  "testmon: whole suite — restored record has no .testmondata"
+teardown_sandbox
+
+# D8b the config is derived only after every other check passed: a .coveragerc does not hide
+# the missing database
+setup_sandbox
+decide_ws touch .coveragerc
+run_decide MODE=select "MATCHED=${DPFX}20261208-1-1"
+assert_decision D8b false full false "" \
   "testmon: whole suite — restored record has no .testmondata"
 teardown_sandbox
 
