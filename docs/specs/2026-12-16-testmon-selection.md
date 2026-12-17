@@ -530,10 +530,12 @@ What it does (exit 0 and the file written, or exit 1 and one line on stderr nami
    `plugins` and every other key pass through unchanged. Paths stay relative and resolve
    against the workspace, as they do from `pyproject.toml` (§3.8).
 3. Serialise to TOML under `[tool.coverage.<table>]` headers (nested tables as dotted headers),
-   with every key and every string written as `json.dumps(value, ensure_ascii=False)`, a JSON
+   with every key and every string written as
+   `json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")`, a JSON
    string literal that is also a valid TOML basic string: TOML basic strings accept raw
    non-control Unicode, and `ensure_ascii=False` avoids JSON's `\uXXXX` surrogate pairs for
-   non-BMP characters, which TOML does not accept. Booleans are `true`/`false`, integers and floats by `repr`, arrays element by element.
+   non-BMP characters, which TOML does not accept. `json.dumps` leaves U+007F (DEL) raw, and
+   TOML forbids it in basic strings, so the `.replace` escapes it. Booleans are `true`/`false`, integers and floats by `repr`, arrays element by element.
    Any other value type (a TOML date or time) is refused with its key named.
 4. Verify by round-trip: `tomllib.loads(text)["tool"]["coverage"]` must equal the step-2 table
    exactly. Otherwise refuse (`derived config does not round-trip`). This check, not the
@@ -871,7 +873,7 @@ host `python3`, cwd `$SANDBOX/ws`, out file `$SANDBOX/out/coverage.toml`). "Roun
 | C1 | marginalia's shape: `run` `source=["marginalia"]`, `branch=true`; `report` `fail_under=96.5`, `precision=2`, `include_namespace_packages=true` | exit 0; round-trips; `report` keys unchanged, `fail_under` still `96.5` |
 | C2 | parsim's shape: `run` adds `parallel=true`, `patch=["subprocess"]` | exit 0; round-trips; `parallel` and `patch` unchanged |
 | C3 | governalia's shape: `source=["src/governalia"]` and no `include_namespace_packages` | exit 0; round-trips; `source` is the same relative string |
-| C4 | every value type the emitter handles: `paths = {src = ["src/", "/ci/*/src/"]}`, `exclude_also = ['if TYPE_CHECKING:', '\.\.\.$', 'raise NotImplementedError\("x"\)']` (backslashes, quotes), a float, a nested plugin table, a key with a dash, and a string with a non-BMP character (`"pragma: no cover 🙈"` in `exclude_also`) | exit 0; round-trips |
+| C4 | every value type the emitter handles: `paths = {src = ["src/", "/ci/*/src/"]}`, `exclude_also = ['if TYPE_CHECKING:', '\.\.\.$', 'raise NotImplementedError\("x"\)']` (backslashes, quotes), a float, a nested plugin table, a key with a dash, a string with a non-BMP character (`"pragma: no cover 🙈"` in `exclude_also`), and a string containing U+007F (DEL) | exit 0; round-trips |
 | C5 | no `[tool.coverage]` | exit 0; out file is exactly `run.branch = false` under `tool.coverage` |
 | C6 | `run.branch = false` already | exit 0; round-trips (idempotent) |
 | C7 | a TOML date value under `report` | exit 1; stderr names the key |
@@ -975,7 +977,9 @@ Stages, in run order (V4 first: it is the baseline V1 is compared with):
     Record `size_in_bytes` in the PR description; this is the R-brief-q4 measurement.
 - **V2 selecting PR.** Branch `ci/testmon-pilot-select` off `ci/testmon-pilot`. Choose the edit
   from V1's `coverage.json`: a module under `src/marginalia/` (not in a data path) and a line
-  in it that V1 lists in `executed_lines`. Change that line behaviour-neutrally, for example a
+  inside a function body (not a `def`, decorator or module-level line) that V1 lists in
+  `executed_lines`. A module-level line is fingerprinted into the module block that every
+  importing test depends on, so editing one could select every such test. Change that line behaviour-neutrally, for example a
   reworded log string or an equivalent expression. Open a draft PR against
   `ci/testmon-pilot`. Expect:
   - `test` green, with no `TestmonException`. The summary reads `testmon: selected run, record
@@ -1053,7 +1057,7 @@ Phases 1–4 are done on this branch (`d0d8222`). The Q-D amendment and the #20 
 |---|---|---|
 | 6 | `tests/test_testmon.sh`: C1–C9, D1/D1b/D1c/D1d, D4/D6/D6b/D6c and S2 updates (red); the stub `.venv/bin/python` exec-through | 0.25 d |
 | 7 | `.github/scripts/line-coverage-config.py` (§4.3a); `decide` builds `<cfg>` and emits `line-coverage` (§4.3); to green | 0.25 d |
-| 8 | `python-test.yml`: the `testmon-line-coverage` outputs (§4.1) and the pytest comment wording (§4.7 item 3); `check-python-test-additive.sh` allow-list (§4.7 item 4); README contract (§4.8); `bash tests/run.sh`, actionlint | 0.25 d |
+| 8 | `python-test.yml`: the `testmon-line-coverage` outputs (§4.1), the `testmon` input description (§4.1) and the pytest comment wording (§4.7 item 3); `check-python-test-additive.sh` allow-list (§4.7 item 4); README contract (§4.8); `bash tests/run.sh`, actionlint | 0.25 d |
 | 9 | Orchestrator merges `origin/main`; implementer applies §4.9 (python-test.yml order and guards, `check-skip-additive.sh` allowances, deleting `check-python-test-additive.sh`) and §4.6 (`skip-if-tested.sh` `SELECTION`, the record/upload steps in four jobs, `check-shared-steps.sh`, `test_skip_if_tested.sh` cases); `bash tests/run.sh` → 9 files | 0.5 d |
 | 10 | Re-verify V1–V4 on `ci/testmon-pilot` against the reconciled head (§5.3) | 0.25 d |
 
@@ -1110,3 +1114,9 @@ Round 3 (`spec-review-r3/triage.jsonl`, reviewed at `134f809`; rulings in `progr
 - round3-r3-6: applied — §4.3 decide table: both refusal rows include `$RUNNER_TEMP` with whitespace; §4.3a whitespace paragraph points at them; §5.1 D1d; §8 phase 6.
 - round3-r3-7: applied — §5.3 V2 picks the edited line from V1's `executed_lines` and asserts V2 passed < V1 passed and the line in V2's `executed_lines`, not the presence of "deselected".
 - round3-r3-8: applied — §4.8 "the two input rows and the two output rows".
+
+Round 4 (`spec-review-r4/summary.md`, verify-only at `d10ced9`):
+
+- round4-N1: applied — §4.3a step 3 escapes U+007F after `json.dumps(..., ensure_ascii=False)`, with the reason; §5.1 C4 adds a DEL-bearing string.
+- round4-N2: applied — §8 phase 8 lists the `testmon` input description edit (§4.1).
+- round4-N3: applied — §5.3 V2 picks a line inside a function body (not a `def`, decorator or module-level line) from V1's `executed_lines`.
