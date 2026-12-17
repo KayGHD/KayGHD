@@ -244,6 +244,14 @@ n2=$(record_name)
 [[ "$n1" != "$n2" ]] || fail "K7 names equal"
 teardown_case
 
+# K8 find keys on a full selection whatever SELECTION holds
+baseline
+k=$(record_name)
+SELECTION=partial run_find
+assert_eq "$k" "$(out_value record-name)" "K8 record-name"
+assert_contains "$(<"$RUNNER_TEMP/kayghd-tested/preimage.json")" '"selection":"full"' "K8 preimage"
+teardown_case
+
 # T1 a PATH without jq: no key, R-tool naming jq
 baseline
 nojq="$SANDBOX/nojq"
@@ -544,6 +552,7 @@ baseline
 WF_SHA='' run_capture bash "$SCRIPT" record
 [[ "$RC" != 0 ]] || fail "R5 exit [$RC]"
 assert_eq 0 "$(grep -c '^record-name=' "$GITHUB_OUTPUT")" "R5 no record-name"
+assert_contains "$OUT" "skip-if-tested: cannot record: job.workflow_sha is empty" "R5 cause"
 teardown_case
 
 # matched_case: push_case whose `find` matches a pull_request run with a `reports` artifact

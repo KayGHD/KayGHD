@@ -49,6 +49,8 @@
 set -uo pipefail
 
 SCRATCH_NAME=kayghd-tested
+# The selection find always keys on: a skip is only ever earned by a full run.
+SELECTION_FULL=full
 
 # out NAME VALUE: appends one step output.
 out() {
@@ -85,15 +87,15 @@ missing_tool() {
   return 1
 }
 
-# preimage: sets $PREIMAGE to the compact, key-sorted preimage JSON of this job's tested state
-# (no trailing newline). Its selection is "partial" when env SELECTION is `partial`, else
-# "full". On failure returns 1 with the cause in $PREIMAGE_ERROR. It is called without a
+# preimage SELECTION: sets $PREIMAGE to the compact, key-sorted preimage JSON of this job's
+# tested state (no trailing newline). Its selection is "partial" when SELECTION is `partial`,
+# else "full". On failure returns 1 with the cause in $PREIMAGE_ERROR. It is called without a
 # subshell so both variables reach the caller.
 preimage() {
   PREIMAGE=""
   PREIMAGE_ERROR=""
   local tree selection=full
-  [[ "${SELECTION:-}" == partial ]] && selection=partial
+  [[ "$1" == partial ]] && selection=partial
   if [[ -z "${WF_SHA:-}" ]]; then
     PREIMAGE_ERROR="job.workflow_sha is empty"
     return 1
@@ -225,7 +227,7 @@ find_record() {
     key_fail R-tool "$tool"
     return 0
   fi
-  if ! preimage; then
+  if ! preimage "$SELECTION_FULL"; then
     key_fail R-key "$PREIMAGE_ERROR"
     return 0
   fi
@@ -382,7 +384,7 @@ write_record() {
     echo "skip-if-tested: record needs $tool" >&2
     return 1
   fi
-  preimage || {
+  preimage "${SELECTION:-}" || {
     echo "skip-if-tested: cannot record: $PREIMAGE_ERROR" >&2
     return 1
   }
