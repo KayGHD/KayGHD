@@ -5,7 +5,11 @@
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' ||
+  { echo "test_testmon.sh: python3 >= 3.11 required (tomllib)" >&2; exit 1; }
+
 SCRIPT="$REPO_DIR/.github/scripts/testmon.sh"
+LCC="$REPO_DIR/.github/scripts/line-coverage-config.py"
 PREFIX_RE='^kayghd-testmon-v1-Linux-X64-[0-9a-f]{16}-$'
 
 # mk_venv_stub: .venv/bin/python in cwd that never runs a real interpreter. It prints
@@ -387,6 +391,209 @@ run_pytest_step "--testmon-forceselect --cov-fail-under=0"
 assert_eq 0 "$RC" "S2 exit"
 assert_eq '[--testmon-forceselect][--cov-fail-under=0][-m][not slow][-rA]' \
   "$(cat "$SANDBOX/pytest-args.log")" "S2 pytest argv"
+teardown_sandbox
+
+# run_lcc: line-coverage-config.py on ws/pyproject.toml, writing $SANDBOX/out/coverage.toml.
+run_lcc() {
+  run_capture python3 "$LCC" pyproject.toml "$SANDBOX/out/coverage.toml"
+}
+
+# assert_roundtrip ID: the out file is exactly {"tool": {"coverage": X}}, X being the input's
+# tool.coverage with run.branch false.
+assert_roundtrip() {
+  python3 - "$SANDBOX/ws/pyproject.toml" "$SANDBOX/out/coverage.toml" <<'PY' ||
+import sys
+import tomllib
+
+with open(sys.argv[1], "rb") as f:
+    want = tomllib.load(f).get("tool", {}).get("coverage", {})
+want.setdefault("run", {})["branch"] = False
+with open(sys.argv[2], "rb") as f:
+    got = tomllib.load(f)
+sys.exit(got != {"tool": {"coverage": want}})
+PY
+    fail "$1 does not round-trip"
+}
+
+# C1 marginalia's shape
+setup_sandbox
+cat >pyproject.toml <<'EOF'
+[tool.coverage.run]
+source = ["marginalia"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 96.5
+precision = 2
+include_namespace_packages = true
+EOF
+run_lcc
+assert_eq 0 "$RC" "C1 exit"
+assert_roundtrip C1
+assert_eq 96.5 "$(python3 -c 'import tomllib,sys; print(tomllib.load(open(sys.argv[1],"rb"))["tool"]["coverage"]["report"]["fail_under"])' "$SANDBOX/out/coverage.toml")" "C1 fail_under"
+teardown_sandbox
+
+# C2 parsim's shape
+setup_sandbox
+cat >pyproject.toml <<'EOF'
+[tool.coverage.run]
+source = ["parsim"]
+branch = true
+parallel = true
+patch = ["subprocess"]
+
+[tool.coverage.report]
+fail_under = 90
+precision = 2
+include_namespace_packages = true
+EOF
+run_lcc
+assert_eq 0 "$RC" "C2 exit"
+assert_roundtrip C2
+teardown_sandbox
+
+# C3 governalia's shape
+setup_sandbox
+cat >pyproject.toml <<'EOF'
+[tool.coverage.run]
+source = ["src/governalia"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 95
+precision = 2
+EOF
+run_lcc
+assert_eq 0 "$RC" "C3 exit"
+assert_roundtrip C3
+assert_contains "$(cat "$SANDBOX/out/coverage.toml")" '"source" = ["src/governalia"]' "C3 source"
+teardown_sandbox
+
+# C4 every value type the emitter handles
+setup_sandbox
+cat >pyproject.toml <<'EOF'
+[tool.coverage.run]
+source = ["pkg"]
+branch = true
+sigterm = true
+data-file = ".cov"
+
+[tool.coverage.paths]
+src = ["src/", "/ci/*/src/"]
+
+[tool.coverage.report]
+exclude_also = [
+  'if TYPE_CHECKING:',
+  '\.\.\.$',
+  'raise NotImplementedError\("x"\)',
+  "pragma: no cover 🙈",
+  "del\u007fchar",
+]
+fail_under = 96.5
+ratio = 1e-3
+
+[tool.coverage.some_plugin.nested]
+opt = "v"
+items = [{a = 1, b = "x"}, {a = 2, b = "y"}]
+EOF
+run_lcc
+assert_eq 0 "$RC" "C4 exit"
+assert_roundtrip C4
+teardown_sandbox
+
+# C5 no [tool.coverage]: the out file is run.branch = false alone
+setup_sandbox
+printf '[project]\nname = "x"\n' >pyproject.toml
+run_lcc
+assert_eq 0 "$RC" "C5 exit"
+assert_roundtrip C5
+assert_eq '{"tool": {"coverage": {"run": {"branch": false}}}}' \
+  "$(python3 -c 'import tomllib,sys,json; print(json.dumps(tomllib.load(open(sys.argv[1],"rb"))))' "$SANDBOX/out/coverage.toml")" "C5 content"
+teardown_sandbox
+
+# C6 run.branch already false
+setup_sandbox
+printf '[tool.coverage.run]\nbranch = false\nsource = ["a"]\n' >pyproject.toml
+run_lcc
+assert_eq 0 "$RC" "C6 exit"
+assert_roundtrip C6
+teardown_sandbox
+
+# C7 a TOML date value is refused with its key named
+setup_sandbox
+printf '[tool.coverage.report]\nx = 2026-01-01\n' >pyproject.toml
+run_lcc
+assert_eq 1 "$RC" "C7 exit"
+assert_eq "report.x: unsupported value type date" "$OUT" "C7 stderr"
+[[ ! -e $SANDBOX/out/coverage.toml ]] || fail "C7 out file written"
+teardown_sandbox
+
+# C8 a .coveragerc.toml beside pyproject is refused
+setup_sandbox
+printf '[tool.coverage.run]\nbranch = true\n' >pyproject.toml
+: >.coveragerc.toml
+run_lcc
+assert_eq 1 "$RC" "C8 exit"
+assert_contains "$OUT" ".coveragerc.toml" "C8 stderr"
+[[ ! -e $SANDBOX/out/coverage.toml ]] || fail "C8 out file written"
+teardown_sandbox
+
+# C9 a tox.ini with no coverage: section is not refused
+setup_sandbox
+printf '[tool.coverage.run]\nbranch = true\n' >pyproject.toml
+printf '[testenv]\ncommands = pytest\n' >tox.ini
+run_lcc
+assert_eq 0 "$RC" "C9 exit"
+assert_roundtrip C9
+teardown_sandbox
+
+# C10 no pyproject.toml
+setup_sandbox
+run_lcc
+assert_eq 1 "$RC" "C10 exit"
+assert_contains "$OUT" "pyproject.toml" "C10 stderr"
+[[ ! -e $SANDBOX/out/coverage.toml ]] || fail "C10 out file written"
+teardown_sandbox
+
+# C11 an unterminated header is one line, no traceback
+setup_sandbox
+printf '[tool.coverage.run\nbranch = true\n' >pyproject.toml
+run_lcc
+assert_eq 1 "$RC" "C11 exit"
+assert_contains "$OUT" "pyproject.toml" "C11 stderr"
+assert_not_contains "$OUT" "Traceback" "C11 traceback"
+assert_eq 1 "$(wc -l <<<"$OUT")" "C11 line count"
+teardown_sandbox
+
+# C12 table names with a dot and with a space
+setup_sandbox
+cat >pyproject.toml <<'EOF'
+[tool.coverage."my.plugin"]
+opt = "a b"
+
+[tool.coverage."two words"]
+x = 1
+EOF
+run_lcc
+assert_eq 0 "$RC" "C12 exit"
+assert_roundtrip C12
+teardown_sandbox
+
+# C13 a tox.ini [coverage:report] section is refused
+setup_sandbox
+printf '[tool.coverage.run]\nbranch = true\n' >pyproject.toml
+printf '[coverage:report]\nfail_under = 90\n' >tox.ini
+run_lcc
+assert_eq 1 "$RC" "C13 exit"
+assert_contains "$OUT" "tox.ini" "C13 stderr"
+[[ ! -e $SANDBOX/out/coverage.toml ]] || fail "C13 out file written"
+teardown_sandbox
+
+# C14 wrong argument count
+setup_sandbox
+run_capture python3 "$LCC" pyproject.toml
+assert_eq 1 "$RC" "C14 exit"
+assert_eq "usage: line-coverage-config.py <pyproject.toml> <out.toml>" "$OUT" "C14 usage"
 teardown_sandbox
 
 finish
