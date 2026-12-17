@@ -7,7 +7,20 @@
 # one in rust-pyo3.yml job `python`, and sits after "Check out the shared scripts" and
 # before the install step (`uv sync (locked)` in python-test.yml, `Build and install`
 # in rust-pyo3.yml). No workflow-level or job-level env in rust-pyo3.yml sets a
-# MATURIN_ key.
+# MATURIN_ key. python-lint.yml job `lint` carries "Check out the shared scripts" equal,
+# key for key except `if`, to python-test.yml's; "Locate this workflow's commit" is
+# required only in python-test.yml and rust-pyo3.yml.
+# The five skip-if-tested steps ("Find a PR run that tested this state", "Download the
+# PR run's record and reports", "Skip if tested", "Record the tested state", "Upload the
+# tested record") sit in python-test.yml `test`, python-lint.yml `lint` and rust-pyo3.yml
+# `rust` and `python`, equal key for key to python-test.yml's, except, on "Find a PR run
+# that tested this state" and "Record the tested state" only, `env.TESTED_JOB` (the
+# `<workflow file>:<job id>` of the job, required there), and on the record step only,
+# `env.REPORTS_ID` (python-test.yml reads the reports step's artifact id; every other job
+# sets ''). In python-test.yml the find and decide steps carry no `if`, the `if` of the
+# download, record and upload steps is pinned, and "Re-publish the PR run's reports"
+# (python-test.yml only) is pinned key for key. The cache steps' hosted-only
+# `if` also requires that the job was not skipped as already tested.
 # In rust-pyo3.yml, job `python` carries the steps "Cargo workspaces for the cache
 # (GitHub-hosted)" and "rust-cache (GitHub-hosted)", each equal key for key, `if`
 # included, to the step of the same name in job `rust`, where both are skipped on
@@ -18,7 +31,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 uvx --from pyyaml==6.0.2 python - \
   "$REPO_DIR/.github/workflows/python-test.yml" \
-  "$REPO_DIR/.github/workflows/rust-pyo3.yml" <<'PY' || exit 1
+  "$REPO_DIR/.github/workflows/rust-pyo3.yml" \
+  "$REPO_DIR/.github/workflows/python-lint.yml" <<'PY' || exit 1
 import sys
 
 import yaml
@@ -49,9 +63,9 @@ def shared_steps(job, names=SHARED, drop=("if",)):
     return found
 
 
-py_path, rust_path = sys.argv[1:3]
-py_doc, rust_doc = load(py_path), load(rust_path)
-for path, doc in ((py_path, py_doc), (rust_path, rust_doc)):
+py_path, rust_path, lint_path = sys.argv[1:4]
+py_doc, rust_doc, lint_doc = load(py_path), load(rust_path), load(lint_path)
+for path, doc in ((py_path, py_doc), (rust_path, rust_doc), (lint_path, lint_doc)):
     if doc is None:
         print(f"{path} is missing or not a mapping")
         sys.exit(1)
@@ -78,6 +92,19 @@ for job_id, job in rust_jobs.items():
                 f"rust-pyo3.yml job {job_id!r} step {name!r} differs from python-test.yml: "
                 f"expected {reference[name]!r}, got {copies[name]!r}"
             )
+
+lint_jobs = lint_doc.get("jobs") or {}
+if "lint" not in lint_jobs:
+    failures.append("python-lint.yml has no job 'lint'")
+else:
+    lint_copy = shared_steps(lint_jobs["lint"], (CHECKOUT,))
+    if CHECKOUT not in lint_copy:
+        failures.append(f"python-lint.yml job 'lint' has no step {CHECKOUT!r}")
+    elif CHECKOUT in reference and lint_copy[CHECKOUT] != reference[CHECKOUT]:
+        failures.append(
+            f"python-lint.yml job 'lint' step {CHECKOUT!r} differs from python-test.yml: "
+            f"expected {reference[CHECKOUT]!r}, got {lint_copy[CHECKOUT]!r}"
+        )
 
 
 def step_names(job):
@@ -116,7 +143,7 @@ check_order("rust-pyo3.yml job 'python'", rust_jobs.get("python") or {}, "Build 
 
 CACHE_WS = "Cargo workspaces for the cache (GitHub-hosted)"
 CACHE = "rust-cache (GitHub-hosted)"
-HOSTED_ONLY = "${{ runner.environment != 'self-hosted' }}"
+HOSTED_ONLY = "${{ steps.tested.outputs.skip != 'true' && (runner.environment != 'self-hosted') }}"
 
 
 rust_cache = shared_steps(rust_jobs.get("rust") or {}, (CACHE_WS, CACHE), drop=())
@@ -147,6 +174,109 @@ for n in chain:
 if all(n in py_names for n in chain):
     if [py_names.index(n) for n in chain] != sorted(py_names.index(n) for n in chain):
         failures.append(f"rust-pyo3.yml job 'python': steps must be ordered {chain!r}")
+
+FIND, DOWNLOAD, DECIDE, RECORD, UPLOAD = NEW_STEPS = (
+    "Find a PR run that tested this state",
+    "Download the PR run's record and reports",
+    "Skip if tested",
+    "Record the tested state",
+    "Upload the tested record",
+)
+PINNED_IF = {
+    DOWNLOAD: "${{ steps.tested-find.outputs.match == 'true' }}",
+    RECORD: "${{ success() && github.event_name == 'pull_request' }}",
+    UPLOAD: (
+        "${{ success() && github.event_name == 'pull_request' "
+        "&& steps.tested-find.outputs.record-name != '' }}"
+    ),
+}
+REPORTS_ID = "${{ steps.reports.outputs.artifact-id }}"
+REPUBLISH = "Re-publish the PR run's reports"
+REPUBLISH_STEP = {
+    "name": REPUBLISH,
+    "if": "${{ steps.tested.outputs.skip == 'true' && steps.tested.outputs.reports-dir != '' }}",
+    "uses": "actions/upload-artifact@v7",
+    "with": {
+        "name": "reports",
+        "path": "${{ steps.tested.outputs.reports-dir }}",
+        "retention-days": 14,
+        "if-no-files-found": "error",
+    },
+}
+# The env keys that differ per job, by step name.
+PER_JOB_ENV = {FIND: ("TESTED_JOB",), RECORD: ("TESTED_JOB", "REPORTS_ID")}
+
+
+def new_steps(job):
+    """The job's skip-if-tested steps by name, the full step mapping each."""
+    return shared_steps(job, NEW_STEPS, drop=())
+
+
+def common(step):
+    """The step minus the env keys that differ per job for that step."""
+    drop = PER_JOB_ENV.get(step.get("name"), ())
+    env = {k: v for k, v in (step.get("env") or {}).items() if k not in drop}
+    rest = {k: v for k, v in step.items() if k != "env"}
+    return {**rest, **({"env": env} if "env" in step else {})}
+
+
+py_new = new_steps(py_jobs["test"])
+for name in (FIND, DECIDE):
+    if name in py_new and "if" in py_new[name]:
+        failures.append(
+            f"python-test.yml job 'test' step {name!r} must have no if, "
+            f"got {py_new[name]['if']!r}"
+        )
+py_republish = [s for s in py_jobs["test"].get("steps") or [] if s.get("name") == REPUBLISH]
+if len(py_republish) != 1:
+    failures.append(f"python-test.yml job 'test' must have exactly one step {REPUBLISH!r}")
+elif py_republish[0] != REPUBLISH_STEP:
+    failures.append(
+        f"python-test.yml job 'test' step {REPUBLISH!r} differs from the contract: "
+        f"expected {REPUBLISH_STEP!r}, got {py_republish[0]!r}"
+    )
+for name, want in PINNED_IF.items():
+    if name in py_new and py_new[name].get("if") != want:
+        failures.append(
+            f"python-test.yml job 'test' step {name!r} must have if: {want!r}, "
+            f"got {py_new[name].get('if')!r}"
+        )
+if RECORD in py_new and (py_new[RECORD].get("env") or {}).get("REPORTS_ID") != REPORTS_ID:
+    failures.append(
+        f"python-test.yml job 'test' step {RECORD!r} env.REPORTS_ID must be {REPORTS_ID!r}"
+    )
+for file_name, jobs in (
+    ("python-test.yml", {"test": py_jobs["test"]}),
+    ("python-lint.yml", {"lint": lint_jobs.get("lint") or {}}),
+    ("rust-pyo3.yml", {j: rust_jobs.get(j) or {} for j in ("rust", "python")}),
+):
+    for job_id, job in jobs.items():
+        where = f"{file_name} job {job_id!r}"
+        have = new_steps(job)
+        for name in NEW_STEPS:
+            if name not in have:
+                failures.append(f"{where} has no step {name!r}")
+                continue
+            step = have[name]
+            env = step.get("env") or {}
+            want_job = f"{file_name}:{job_id}"
+            if name in (FIND, RECORD) and env.get("TESTED_JOB") != want_job:
+                failures.append(
+                    f"{where} step {name!r} env.TESTED_JOB must be {want_job!r}, "
+                    f"got {env.get('TESTED_JOB')!r}"
+                )
+            if name == RECORD:
+                want_id = REPORTS_ID if file_name == "python-test.yml" else ""
+                if env.get("REPORTS_ID") != want_id:
+                    failures.append(
+                        f"{where} step {name!r} env.REPORTS_ID must be {want_id!r}, "
+                        f"got {env.get('REPORTS_ID')!r}"
+                    )
+            if name in py_new and common(step) != common(py_new[name]):
+                failures.append(
+                    f"{where} step {name!r} differs from python-test.yml: "
+                    f"expected {common(py_new[name])!r}, got {common(step)!r}"
+                )
 
 for where, env in [("rust-pyo3.yml", rust_doc.get("env"))] + [
     (f"rust-pyo3.yml job {job_id!r}", job.get("env")) for job_id, job in rust_jobs.items()

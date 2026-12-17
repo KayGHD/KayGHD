@@ -89,6 +89,16 @@ on:
         required: false
         type: number
         default: 60
+      skip-if-tested:
+        description: >
+          On a push to the default branch, skip this job when a green pull_request run of the
+          same caller workflow already tested the same tree, shared-workflow revision, job,
+          inputs and matrix leg; the summary links that run. Needs `actions: read` in the
+          caller's permissions; without it the job runs in full. Recording on pull_request runs
+          happens either way.
+        required: false
+        type: boolean
+        default: true
 
 env:
   UV_PYTHON: ${{ inputs.python-version }}
@@ -128,7 +138,63 @@ jobs:
           sparse-checkout: .github/scripts
           persist-credentials: false
 
+      - name: Find a PR run that tested this state
+        id: tested-find
+        continue-on-error: true
+        env:
+          SKIP_IF_TESTED: ${{ inputs.skip-if-tested }}
+          CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
+          TESTED_JOB: rust-pyo3.yml:rust
+          TESTED_INPUTS: ${{ toJSON(inputs) }}
+          TESTED_MATRIX: ${{ toJSON(matrix) }}
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .kayghd-ci/.github/scripts/skip-if-tested.sh find
+
+      - name: Download the PR run's record and reports
+        id: tested-download
+        if: ${{ steps.tested-find.outputs.match == 'true' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ steps.tested-find.outputs.artifact-ids }}
+          run-id: ${{ steps.tested-find.outputs.run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/kayghd-tested/in
+
+      - name: Skip if tested
+        id: tested
+        continue-on-error: true
+        env:
+          SKIP_IF_TESTED: ${{ inputs.skip-if-tested }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          FIND_OUTCOME: ${{ steps.tested-find.outcome }}
+          MATCH: ${{ steps.tested-find.outputs.match }}
+          REASON: ${{ steps.tested-find.outputs.reason }}
+          REASON_DETAIL: ${{ steps.tested-find.outputs.reason-detail }}
+          SCOPE: ${{ steps.tested-find.outputs.scope }}
+          DOWNLOAD_OUTCOME: ${{ steps.tested-download.outcome }}
+          RUN_URL: ${{ steps.tested-find.outputs.run-url }}
+          RUN_NUMBER: ${{ steps.tested-find.outputs.run-number }}
+          RUN_ATTEMPT: ${{ steps.tested-find.outputs.run-attempt }}
+          REPORTS_ID: ${{ steps.tested-find.outputs.reports-id }}
+          RECORD_NAME: ${{ steps.tested-find.outputs.record-name }}
+        run: |
+          s=.kayghd-ci/.github/scripts/skip-if-tested.sh
+          if [[ -f "$s" ]]; then exec bash "$s" decide; fi
+          # no shared scripts (job.workflow_* empty): full run, named on a default-branch push
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]; then
+            if [[ "$SKIP_IF_TESTED" != true ]]; then
+              echo '### Ran in full: `skip-if-tested` is false.' >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo '### Ran in full: this runner gives no `job.workflow_sha`/`job.workflow_repository`, so the shared scripts were not checked out.' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+
       - name: Set up Rust
+        if: ${{ steps.tested.outputs.skip != 'true' }}
         env:
           CARGO_DEBUG: ${{ inputs.cargo-debug }}
         run: bash .kayghd-ci/.github/scripts/setup-rust.sh
@@ -136,16 +202,18 @@ jobs:
       # Installs an interpreter only, no packages, and a Rust-only caller may have
       # no pyproject.toml for a cache glob to match, so the cache stays off.
       - name: Install uv
+        if: ${{ steps.tested.outputs.skip != 'true' }}
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
 
       - name: Persistent uv cache (self-hosted)
-        if: ${{ runner.environment == 'self-hosted' }}
+        if: ${{ steps.tested.outputs.skip != 'true' && (runner.environment == 'self-hosted') }}
         run: echo "UV_CACHE_DIR=$HOME/.cache/uv" >> "$GITHUB_ENV"
 
       # PyO3 build scripts probe an interpreter during clippy and test.
       - name: Python for PyO3 build scripts
+        if: ${{ steps.tested.outputs.skip != 'true' }}
         run: |
           uv python install "$UV_PYTHON"
           py=$(uv python find --no-project "$UV_PYTHON")
@@ -153,7 +221,7 @@ jobs:
 
       - name: Cargo workspaces for the cache (GitHub-hosted)
         id: cache-ws
-        if: ${{ runner.environment != 'self-hosted' }}
+        if: ${{ steps.tested.outputs.skip != 'true' && (runner.environment != 'self-hosted') }}
         env:
           CHECK: ${{ inputs.check-manifests }}
           TEST: ${{ inputs.test-manifests }}
@@ -162,7 +230,7 @@ jobs:
 
       # After the Rust setup: the cache key includes the rustc version.
       - name: rust-cache (GitHub-hosted)
-        if: ${{ runner.environment != 'self-hosted' }}
+        if: ${{ steps.tested.outputs.skip != 'true' && (runner.environment != 'self-hosted') }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ${{ steps.cache-ws.outputs.workspaces }}
@@ -170,20 +238,49 @@ jobs:
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
       - name: cargo fmt --check
+        if: ${{ steps.tested.outputs.skip != 'true' }}
         env:
           MANIFESTS: ${{ inputs.check-manifests }}
         run: bash .kayghd-ci/.github/scripts/cargo-each.sh fmt --check
 
       - name: cargo clippy
+        if: ${{ steps.tested.outputs.skip != 'true' }}
         env:
           MANIFESTS: ${{ inputs.check-manifests }}
         run: bash .kayghd-ci/.github/scripts/cargo-each.sh clippy --locked --all-targets -- -D warnings
 
       - name: cargo test
-        if: ${{ inputs.test-manifests != '' }}
+        if: ${{ steps.tested.outputs.skip != 'true' && (inputs.test-manifests != '') }}
         env:
           MANIFESTS: ${{ inputs.test-manifests }}
         run: bash .kayghd-ci/.github/scripts/cargo-each.sh test --locked
+
+      - name: Record the tested state
+        if: ${{ success() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        env:
+          SKIP_IF_TESTED: ${{ inputs.skip-if-tested }}
+          CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
+          TESTED_JOB: rust-pyo3.yml:rust
+          TESTED_INPUTS: ${{ toJSON(inputs) }}
+          TESTED_MATRIX: ${{ toJSON(matrix) }}
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+          REPORTS_ID: ''
+        run: bash .kayghd-ci/.github/scripts/skip-if-tested.sh record
+
+      - name: Upload the tested record
+        if: ${{ success() && github.event_name == 'pull_request' && steps.tested-find.outputs.record-name != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.tested-find.outputs.record-name }}
+          path: ${{ runner.temp }}/kayghd-tested/out/kayghd-tested.json
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: error
 
   python:
     if: ${{ inputs.python-project != '' }}
@@ -215,29 +312,87 @@ jobs:
           sparse-checkout: .github/scripts
           persist-credentials: false
 
+      - name: Find a PR run that tested this state
+        id: tested-find
+        continue-on-error: true
+        env:
+          SKIP_IF_TESTED: ${{ inputs.skip-if-tested }}
+          CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
+          TESTED_JOB: rust-pyo3.yml:python
+          TESTED_INPUTS: ${{ toJSON(inputs) }}
+          TESTED_MATRIX: ${{ toJSON(matrix) }}
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .kayghd-ci/.github/scripts/skip-if-tested.sh find
+
+      - name: Download the PR run's record and reports
+        id: tested-download
+        if: ${{ steps.tested-find.outputs.match == 'true' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ steps.tested-find.outputs.artifact-ids }}
+          run-id: ${{ steps.tested-find.outputs.run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/kayghd-tested/in
+
+      - name: Skip if tested
+        id: tested
+        continue-on-error: true
+        env:
+          SKIP_IF_TESTED: ${{ inputs.skip-if-tested }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          FIND_OUTCOME: ${{ steps.tested-find.outcome }}
+          MATCH: ${{ steps.tested-find.outputs.match }}
+          REASON: ${{ steps.tested-find.outputs.reason }}
+          REASON_DETAIL: ${{ steps.tested-find.outputs.reason-detail }}
+          SCOPE: ${{ steps.tested-find.outputs.scope }}
+          DOWNLOAD_OUTCOME: ${{ steps.tested-download.outcome }}
+          RUN_URL: ${{ steps.tested-find.outputs.run-url }}
+          RUN_NUMBER: ${{ steps.tested-find.outputs.run-number }}
+          RUN_ATTEMPT: ${{ steps.tested-find.outputs.run-attempt }}
+          REPORTS_ID: ${{ steps.tested-find.outputs.reports-id }}
+          RECORD_NAME: ${{ steps.tested-find.outputs.record-name }}
+        run: |
+          s=.kayghd-ci/.github/scripts/skip-if-tested.sh
+          if [[ -f "$s" ]]; then exec bash "$s" decide; fi
+          # no shared scripts (job.workflow_* empty): full run, named on a default-branch push
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]; then
+            if [[ "$SKIP_IF_TESTED" != true ]]; then
+              echo '### Ran in full: `skip-if-tested` is false.' >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo '### Ran in full: this runner gives no `job.workflow_sha`/`job.workflow_repository`, so the shared scripts were not checked out.' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+
       # maturin's build and any cargo a caller's tests run use the pinned toolchain.
       - name: Set up Rust
+        if: ${{ steps.tested.outputs.skip != 'true' }}
         env:
           CARGO_DEBUG: ${{ inputs.cargo-debug }}
         run: bash .kayghd-ci/.github/scripts/setup-rust.sh
 
       # The python project's pyproject.toml always matches the cache glob.
       - name: Install uv
+        if: ${{ steps.tested.outputs.skip != 'true' }}
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: ${{ runner.environment != 'self-hosted' }}
           cache-dependency-glob: '**/pyproject.toml'
 
       - name: Persistent uv cache (self-hosted)
-        if: ${{ runner.environment == 'self-hosted' }}
+        if: ${{ steps.tested.outputs.skip != 'true' && (runner.environment == 'self-hosted') }}
         run: echo "UV_CACHE_DIR=$HOME/.cache/uv" >> "$GITHUB_ENV"
 
       - name: Set up Python
+        if: ${{ steps.tested.outputs.skip != 'true' }}
         run: uv python install "$UV_PYTHON"
 
       - name: Cargo workspaces for the cache (GitHub-hosted)
         id: cache-ws
-        if: ${{ runner.environment != 'self-hosted' }}
+        if: ${{ steps.tested.outputs.skip != 'true' && (runner.environment != 'self-hosted') }}
         env:
           CHECK: ${{ inputs.check-manifests }}
           TEST: ${{ inputs.test-manifests }}
@@ -246,7 +401,7 @@ jobs:
 
       # After the Rust setup: the cache key includes the rustc version.
       - name: rust-cache (GitHub-hosted)
-        if: ${{ runner.environment != 'self-hosted' }}
+        if: ${{ steps.tested.outputs.skip != 'true' && (runner.environment != 'self-hosted') }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ${{ steps.cache-ws.outputs.workspaces }}
@@ -255,11 +410,13 @@ jobs:
 
       # The maturin PEP 517 build env comes from the shared script.
       - name: Native build env
+        if: ${{ steps.tested.outputs.skip != 'true' }}
         run: bash .kayghd-ci/.github/scripts/maturin-env.sh
 
       # --reinstall-package keeps a persistent uv cache from serving a wheel
       # built from older Rust source.
       - name: Build and install
+        if: ${{ steps.tested.outputs.skip != 'true' }}
         env:
           PYTHON_INSTALL: ${{ inputs.python-install }}
           PYTHON_PROJECT: ${{ inputs.python-project }}
@@ -310,15 +467,43 @@ jobs:
           uv pip install --python .venv/bin/python --reinstall-package "$name" "$spec"
 
       - name: Import the native module
-        if: ${{ inputs.native-module != '' }}
+        if: ${{ steps.tested.outputs.skip != 'true' && (inputs.native-module != '') }}
         env:
           NATIVE_MODULE: ${{ inputs.native-module }}
         run: bash .kayghd-ci/.github/scripts/import-check.sh .venv/bin/python "$NATIVE_MODULE"
 
       - name: pytest
+        if: ${{ steps.tested.outputs.skip != 'true' }}
         run: |
           if [[ ! -x .venv/bin/pytest ]]; then
             echo "::error::pytest is not installed in the job venv: add it to the extras named in python-extras"
             exit 1
           fi
           .venv/bin/pytest ${{ inputs.pytest-args }}
+
+      - name: Record the tested state
+        if: ${{ success() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        env:
+          SKIP_IF_TESTED: ${{ inputs.skip-if-tested }}
+          CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
+          TESTED_JOB: rust-pyo3.yml:python
+          TESTED_INPUTS: ${{ toJSON(inputs) }}
+          TESTED_MATRIX: ${{ toJSON(matrix) }}
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+          REPORTS_ID: ''
+        run: bash .kayghd-ci/.github/scripts/skip-if-tested.sh record
+
+      - name: Upload the tested record
+        if: ${{ success() && github.event_name == 'pull_request' && steps.tested-find.outputs.record-name != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.tested-find.outputs.record-name }}
+          path: ${{ runner.temp }}/kayghd-tested/out/kayghd-tested.json
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: error

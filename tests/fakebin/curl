@@ -1,15 +1,53 @@
 #!/usr/bin/env bash
-# Fake curl: appends "curl <argv>" to $CALLS_LOG and writes $FAKE_DOWNLOAD to its -o path.
-# The default content is a shell stub that stands in for rustup-init by copying the fake
-# rustup to $CARGO_HOME/bin/rustup.
+# Fake curl. Always appends "curl <argv>" to $CALLS_LOG. Two modes:
+#
+# Download (FAKE_API_DIR unset): writes $FAKE_DOWNLOAD to its -o path. The default content is
+# a shell stub that stands in for rustup-init by copying the fake rustup to
+# $CARGO_HOME/bin/rustup.
+#
+# API (FAKE_API_DIR set): matches the request URL, with its scheme and host stripped, against
+# the lines "<status> <path?query> <file>" of $FAKE_API_DIR/routes (<file> is relative to
+# $FAKE_API_DIR). The route's file goes to the -o path (stdout without -o); with -w the status
+# is printed to stdout. No matching route: "fake curl: no route <path?query>" on stderr, exit 3.
+#
+# Headers: a header read from stdin (-H @-) or from a --config file is appended to
+# $FAKE_CURL_HEADERS, never to $CALLS_LOG, so a test can prove a token reached curl without it
+# showing up in the argv log.
+#
+# FAKE_CURL_EXIT: after logging argv and capturing headers, exit with that code.
 echo "curl $*" >>"$CALLS_LOG"
 
 out=""
+write_out=""
+url=""
 prev=""
 for arg in "$@"; do
-  if [[ "$prev" == "-o" ]]; then out=$arg; fi
+  case "$prev" in
+    -o) out=$arg ;;
+    -w) write_out=$arg ;;
+    -H)
+      if [[ "$arg" == "@-" ]]; then cat >>"${FAKE_CURL_HEADERS:-/dev/null}"; fi
+      ;;
+    --config) cat "$arg" >>"${FAKE_CURL_HEADERS:-/dev/null}" ;;
+  esac
+  [[ "$arg" =~ ^https?:// ]] && url=$arg
   prev=$arg
 done
+
+[[ -z "${FAKE_CURL_EXIT+x}" ]] || exit "$FAKE_CURL_EXIT"
+
+if [[ -n "${FAKE_API_DIR+x}" ]]; then
+  key=$(sed -E 's#^https?://[^/]+##' <<<"$url")
+  while read -r status route file; do
+    [[ "$route" == "$key" ]] || continue
+    if [[ -n "$out" ]]; then cat "$FAKE_API_DIR/$file" >"$out"; else cat "$FAKE_API_DIR/$file"; fi
+    [[ -z "$write_out" ]] || printf '%s' "$status"
+    exit 0
+  done <"$FAKE_API_DIR/routes"
+  echo "fake curl: no route $key" >&2
+  exit 3
+fi
+
 [[ -n "$out" ]] || exit 0
 
 if [[ -n "${FAKE_DOWNLOAD+x}" ]]; then
