@@ -395,7 +395,7 @@ contract (no issue numbers, per the docstring rules).
   `git` must be able to list the workspace's tracked files on every event (the plan step fails
   otherwise, §4.3 step 3, where today a git fault only turns a pull request into a whole-suite
   run), and `env` must support `--default-signal` (GNU coreutils 8.31 or later: coreutils
-  `NEWS` line 2464, in the 8.31 section), which `testmon-passes.sh` uses on every selected
+  `NEWS`, the 8.31 section), which `testmon-passes.sh` uses on every selected
   run, not only under the GPU lock.
 
 The opt-in sentence at `README.md:139` ("a caller that sets neither input below runs the same
@@ -449,8 +449,8 @@ stub pytest appends one line per call):
 
 A stub `.venv/bin/pytest` in the sandbox appends `printf '[%s]' "$@"` plus a newline to
 `$SANDBOX/calls`, reads its exit status for call `k` from `FAKE_RC_<k>` (default 0), and, with
-`FAKE_SLEEP=1`, writes its pid to `$SANDBOX/pid`, traps TERM to write `$SANDBOX/got-term` and
-exit, and runs `sleep 30 & wait` (a shell runs a trap only once a foreground command returns,
+`FAKE_SLEEP=1`, writes its pid to `$SANDBOX/pid`, traps TERM to write `$SANDBOX/got-term`,
+kill its sleep and exit, and runs `sleep 30 & wait` (a shell runs a trap only once a foreground command returns,
 so a bare `sleep` would delay the trap by its whole length). Common setup: `ALWAYS_RUN_PATHS=tests/test_g.py`, `ALWAYS_RUN_ARGS='--no-testmon
 --cov-append'`, `TESTMON_ARGS='--testmon-forceselect --ignore=tests/test_g.py'`, argv
 `3 --cov --cov-report=json:coverage.json --cov-report=term-missing:skip-covered -m 'not slow' -rA`.
@@ -581,7 +581,12 @@ Spec review r1 (`spec-review-r1/triage.jsonl`, reviewed at `ab44495`; rulings in
 - s4: applied — §4.5 step 5 `rc=0; wait "$pid" || rc=$?`, step 6 trap `wait "$pid" || true` and 130 for INT; §5.2 R9b (launched with `env --default-signal=INT`, since a background job of a non-interactive shell starts with INT ignored).
 - s5: applied — §5.2 stub runs `sleep 30 & wait` and exits from its TERM trap.
 - s6: applied — §5.4 W3 puts the import under `if False:` in a function body (the guard's `ast.walk`, marginalia `test_no_worker_side_imports.py:94`, control `:161`) and requires exactly `pass 1 exit 0, pass 2 exit 1`.
-- s7: applied — §4.7 runner contract names `env --default-signal`, GNU coreutils 8.31 or later (coreutils `NEWS` line 2464, 8.31 section).
+- s7: applied — §4.7 runner contract names `env --default-signal`, GNU coreutils 8.31 or later (coreutils `NEWS`, 8.31 section).
 - s8: applied — §4.7 runner contract: `git` must list tracked files on every event when the input is set.
 - s9: applied — §5.4 note: the pilot's two lines are representative; the adoption's list is marginalia#506's (DEFER).
 - s10: applied — §4.2 paragraph on why the background-launch pattern stays in both places (ACCEPT-AS-IS).
+
+Spec review r2 (`spec-review-r2/`, verify-only at `9484fd9`): s1..s10 resolved; two new Advisory rows applied by the orchestrator:
+
+- r2-1: applied — §5.2 stub's TERM trap kills its sleep.
+- r2-2: applied — coreutils `NEWS` line number dropped (version-dependent).
