@@ -96,8 +96,9 @@ testmon:
   description: >
     Select tests with pytest-testmon. schedule and workflow_dispatch runs run the
     whole suite and record; pull_request runs restore the newest record of at most
-    8 days and run only the affected tests, with the coverage floor off; every other
-    event runs as without testmon. Needs pytest-testmon in the locked dev extra.
+    8 days and run only the affected tests. Both measure line coverage only with the
+    coverage floor off; every other event runs as without testmon. Needs
+    pytest-testmon in the locked dev extra.
   required: false
   type: boolean
   default: false
@@ -115,14 +116,20 @@ testmon-data-paths:
 TESTMON_WORKFLOW_OUTPUTS = yaml.safe_load(
     """
 testmon-selected:
-  description: "'true' when pytest ran a testmon selection (coverage floor off), else 'false'"
+  description: "'true' when pytest ran a testmon selection (a subset of the tests), else 'false'"
   value: ${{ jobs.test.outputs.testmon-selected }}
+testmon-line-coverage:
+  description: >
+    'true' when coverage.json is line-only and the floor was not enforced (testmon
+    record and selected runs): skip the floor ratchet. Else 'false'.
+  value: ${{ jobs.test.outputs.testmon-line-coverage }}
 """
 )
 
 TESTMON_JOB_OUTPUTS = yaml.safe_load(
     """
 testmon-selected: ${{ steps.testmon-decide.outputs.selected || 'false' }}
+testmon-line-coverage: ${{ steps.testmon-decide.outputs.line-coverage || 'false' }}
 """
 )
 
@@ -189,7 +196,7 @@ PYTEST_RUN_EDITS = (
 FLOOR_COMMENT = "# which pytest-cov enforces; the workflow never passes its own."
 FLOOR_COMMENT_NEW = (
     "# which pytest-cov enforces; the workflow passes none of its own,",
-    "# except --cov-fail-under=0 on a testmon-selected run.",
+    "# except --cov-fail-under=0 on a testmon run.",
 )
 
 failures = []

@@ -109,8 +109,9 @@ on:
         description: >
           Select tests with pytest-testmon. schedule and workflow_dispatch runs run the
           whole suite and record; pull_request runs restore the newest record of at most
-          8 days and run only the affected tests, with the coverage floor off; every other
-          event runs as without testmon. Needs pytest-testmon in the locked dev extra.
+          8 days and run only the affected tests. Both measure line coverage only with the
+          coverage floor off; every other event runs as without testmon. Needs
+          pytest-testmon in the locked dev extra.
         required: false
         type: boolean
         default: false
@@ -134,8 +135,13 @@ on:
         default: true
     outputs:
       testmon-selected:
-        description: "'true' when pytest ran a testmon selection (coverage floor off), else 'false'"
+        description: "'true' when pytest ran a testmon selection (a subset of the tests), else 'false'"
         value: ${{ jobs.test.outputs.testmon-selected }}
+      testmon-line-coverage:
+        description: >
+          'true' when coverage.json is line-only and the floor was not enforced (testmon
+          record and selected runs): skip the floor ratchet. Else 'false'.
+        value: ${{ jobs.test.outputs.testmon-line-coverage }}
     secrets:
       CI_APP_ID:
         required: false
@@ -148,6 +154,7 @@ jobs:
     timeout-minutes: ${{ inputs.timeout-minutes }}
     outputs:
       testmon-selected: ${{ steps.testmon-decide.outputs.selected || 'false' }}
+      testmon-line-coverage: ${{ steps.testmon-decide.outputs.line-coverage || 'false' }}
     env:
       # Pin the interpreter: on a self-hosted runner the managed-Python store is
       # shared by every job of the runner's user.
@@ -462,7 +469,7 @@ jobs:
             fi
             # The floor is the repo's own [tool.coverage.report] fail_under,
             # which pytest-cov enforces; the workflow passes none of its own,
-            # except --cov-fail-under=0 on a testmon-selected run.
+            # except --cov-fail-under=0 on a testmon run.
             cov_args=(--cov --cov-report=json:coverage.json --cov-report=term-missing:skip-covered)
           fi
           if [[ "$GPU_LOCK" != true ]]; then
