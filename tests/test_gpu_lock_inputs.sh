@@ -35,7 +35,8 @@ shift
 exec "$@"
 STUB
   chmod +x "$SANDBOX/fake-queue"
-  mkdir -p "$SANDBOX/ws/.venv/bin"
+  mkdir -p "$SANDBOX/ws/.venv/bin" "$SANDBOX/ws/.kayghd-ci/.github"
+  ln -s "$REPO_DIR/.github/scripts" "$SANDBOX/ws/.kayghd-ci/.github/scripts"
   cat >"$SANDBOX/ws/.venv/bin/pytest" <<'STUB'
 #!/bin/sh
 echo "pytest $*" >>"$CALLS_LOG"
@@ -128,6 +129,18 @@ assert_eq 0 "$RC" "P3 exit"
 calls=$(<"$CALLS_LOG")
 assert_call_line "$calls" "pytest " "P3 pytest ran"
 assert_not_contains "$calls" "queue " "P3 no queue call"
+teardown_sandbox
+
+# P4 always-run files under the lock: both passes run through the one queued command
+setup_sandbox
+mk_pytest_fixture
+run_pytest_step GPU_LOCK=true VRAM_MB= 'TESTMON_ARGS=--testmon-forceselect --ignore=tests/test_g.py' \
+  ALWAYS_RUN_ARGS=--no-testmon ALWAYS_RUN_PATHS=tests/test_g.py
+assert_eq 0 "$RC" "P4 exit"
+calls=$(<"$CALLS_LOG")
+assert_contains "$calls" "$UNSIZED_ARGV" "P4 queue argv"
+assert_call_line "$calls" "pytest --testmon-forceselect --ignore=tests/test_g.py" "P4 pass 1 ran"
+assert_call_line "$calls" "pytest --no-testmon tests/test_g.py" "P4 pass 2 ran"
 teardown_sandbox
 
 finish

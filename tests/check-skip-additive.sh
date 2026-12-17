@@ -3,8 +3,9 @@
 # shared workflows. Compares python-test.yml, python-lint.yml and rust-pyo3.yml at the
 # pre-change baseline commit with the working copy:
 #   (1) inputs equal the baseline's plus exactly `skip-if-tested`, last, with its fixed
-#       spec; python-test.yml also gains `testmon` and `testmon-data-paths`, each with its
-#       fixed spec, immediately after `native-module`; nothing else added, removed or changed
+#       spec; python-test.yml also gains `testmon`, `testmon-data-paths` and
+#       `testmon-always-run`, each with its fixed spec, immediately after `native-module`;
+#       nothing else added, removed or changed
 #   (2) per job, the step list is the baseline list with the new steps inserted: the
 #       decision steps after the shared-scripts checkout, the record steps last (python-test
 #       re-publishes its reports just before them), and python-lint gains a shared-scripts
@@ -12,19 +13,24 @@
 #       except that a step after `Skip if tested` has its `if` in the guarded form (no `if`
 #       becomes `${{ GUARD }}`; `X` or `${{ X }}` becomes `${{ GUARD && (X) }}`, compared
 #       string-exact); python-test's `Locate this workflow's commit` and `Check out the
-#       shared scripts` have exactly their widened `if`s; its upload step gains only
+#       shared scripts` have exactly their widened `if`s (each also tests
+#       `inputs.testmon-always-run`); its upload step gains only
 #       `id: reports`. python-lint's new checkout is python-test's baseline one with its own
 #       `if`. The skip-if-tested steps' contents are check-shared-steps.sh's to check; here
 #       only their names and positions count. python-test's testmon steps `Testmon plan`,
 #       `Restore testmon data` and `Testmon decide` sit immediately before `pytest`, and
 #       `Save testmon data` immediately after the reports upload; each equals its fixed
 #       mapping key for key, its `if` in the guarded form. python-test's `pytest` is its
-#       guarded baseline plus exactly `env.TESTMON_ARGS` and the testmon argument array in
-#       `run`.
+#       guarded baseline plus exactly `env.TESTMON_ARGS`, `env.ALWAYS_RUN_ARGS` and
+#       `env.ALWAYS_RUN_PATHS`, the testmon argument array and the `pytest_cmd` array with
+#       its two-pass branch in `run`; `Testmon plan` also takes `env.ALWAYS_RUN` and
+#       `Testmon decide` `env.ALWAYS_RUN_FILES`.
 #   (3) job ids, every job key other than steps, and every workflow-level key other than
 #       on.workflow_call.inputs are unchanged, except that python-test.yml's
 #       on.workflow_call.outputs and job `test`'s outputs equal their fixed testmon mappings
 # Every failure line starts with the workflow file name.
+# BASELINE stays 5bf399f, the commit before skip-if-tested and testmon: a later testmon change
+# grows the allow-lists below against it.
 # The next change to any of the three workflows rebaselines BASELINE to its own pre-change
 # commit, or retires this check.
 # shellcheck source=/dev/null
@@ -67,11 +73,11 @@ UPLOAD = "Upload coverage and pyright reports"
 LOCATE = "Locate this workflow's commit"
 LOCATE_IF = (
     "${{ inputs.native-package != '' || inputs.native-module != '' || "
-    "inputs.testmon || inputs.testmon-data-paths != '' }}"
+    "inputs.testmon || inputs.testmon-data-paths != '' || inputs.testmon-always-run != '' }}"
 )
 TEST_SHARED_IF = (
     "${{ inputs.native-package != '' || inputs.native-module != '' || "
-    "inputs.testmon || inputs.testmon-data-paths != '' || "
+    "inputs.testmon || inputs.testmon-data-paths != '' || inputs.testmon-always-run != '' || "
     "(job.workflow_sha != '' && job.workflow_repository != '') }}"
 )
 LINT_SHARED_IF = "${{ job.workflow_sha != '' && job.workflow_repository != '' }}"
@@ -110,6 +116,17 @@ testmon-data-paths:
   required: false
   type: string
   default: ''
+testmon-always-run:
+  description: >
+    With testmon, newline-separated paths or globs of test files that testmon cannot
+    select (tests that read source as text, tests that run code only in a child
+    process). On a selected run they run in a second pytest pass without testmon;
+    on every other run they run with the suite when it collects them (keep them under
+    the caller's testpaths). Bash pattern rules: * also matches /, and a directory
+    names the test files under it.
+  required: false
+  type: string
+  default: ''
 """
 )
 
@@ -138,10 +155,11 @@ TESTMON_PRE_PYTEST = yaml.safe_load(
     """
 - name: Testmon plan
   id: testmon-plan
-  if: ${{ inputs.testmon || inputs.testmon-data-paths != '' }}
+  if: ${{ inputs.testmon || inputs.testmon-data-paths != '' || inputs.testmon-always-run != '' }}
   env:
     TESTMON: ${{ inputs.testmon }}
     DATA_PATHS: ${{ inputs.testmon-data-paths }}
+    ALWAYS_RUN: ${{ inputs.testmon-always-run }}
     INPUTS_JSON: ${{ toJSON(inputs) }}
   run: bash .kayghd-ci/.github/scripts/testmon.sh plan
 
@@ -163,6 +181,7 @@ TESTMON_PRE_PYTEST = yaml.safe_load(
     PREFIX: ${{ steps.testmon-plan.outputs.prefix }}
     MATCHED: ${{ steps.testmon-restore.outputs.cache-matched-key }}
     COVERAGE: ${{ inputs.coverage }}
+    ALWAYS_RUN_FILES: ${{ steps.testmon-plan.outputs.always-run }}
   run: bash .kayghd-ci/.github/scripts/testmon.sh decide
 """
 )
@@ -181,17 +200,30 @@ TESTMON_SAVE = yaml.safe_load(
 PYTEST_ENV_ADDED = yaml.safe_load(
     """
 TESTMON_ARGS: ${{ steps.testmon-decide.outputs.pytest-args }}
+ALWAYS_RUN_ARGS: ${{ steps.testmon-decide.outputs.always-run-args }}
+ALWAYS_RUN_PATHS: ${{ steps.testmon-decide.outputs.always-run-paths }}
 """
+)
+
+# The pytest_cmd block, at column 0 as a run's text is dedented.
+PYTEST_CMD_BLOCK = (
+    "# With testmon-always-run on a selected run, testmon-passes.sh runs the\n"
+    "# selection, then the always-run files without testmon.\n"
+    'pytest_cmd=(.venv/bin/pytest "${cov_args[@]}" "${tm_args[@]}")\n'
+    'if [[ -n "$ALWAYS_RUN_PATHS" ]]; then\n'
+    '  pytest_cmd=(bash .kayghd-ci/.github/scripts/testmon-passes.sh "${#cov_args[@]}" "${cov_args[@]}")\n'
+    "fi\n"
 )
 
 # (old, new, occurrences in the baseline pytest run) for the pytest run's plain replacements.
 PYTEST_RUN_EDITS = (
     ("cov_args=()\n", 'cov_args=()\nread -ra tm_args <<<"$TESTMON_ARGS"\n', 1),
     (
-        '"${cov_args[@]}" ${{ inputs.pytest-args }}',
-        '"${cov_args[@]}" "${tm_args[@]}" ${{ inputs.pytest-args }}',
+        '.venv/bin/pytest "${cov_args[@]}" ${{ inputs.pytest-args }}',
+        '"${pytest_cmd[@]}" ${{ inputs.pytest-args }}',
         2,
     ),
+    ('if [[ "$GPU_LOCK" != true ]]; then', PYTEST_CMD_BLOCK + 'if [[ "$GPU_LOCK" != true ]]; then', 1),
 )
 FLOOR_COMMENT = "# which pytest-cov enforces; the workflow never passes its own."
 FLOOR_COMMENT_NEW = (

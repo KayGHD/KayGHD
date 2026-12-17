@@ -123,6 +123,17 @@ on:
         required: false
         type: string
         default: ''
+      testmon-always-run:
+        description: >
+          With testmon, newline-separated paths or globs of test files that testmon cannot
+          select (tests that read source as text, tests that run code only in a child
+          process). On a selected run they run in a second pytest pass without testmon;
+          on every other run they run with the suite when it collects them (keep them under
+          the caller's testpaths). Bash pattern rules: * also matches /, and a directory
+          names the test files under it.
+        required: false
+        type: string
+        default: ''
       skip-if-tested:
         description: >
           On a push to the default branch, skip this job when a green pull_request run of the
@@ -200,7 +211,7 @@ jobs:
       # ref the caller pinned. An empty or malformed value fails here, before any
       # checkout of the wrong revision.
       - name: Locate this workflow's commit
-        if: ${{ inputs.native-package != '' || inputs.native-module != '' || inputs.testmon || inputs.testmon-data-paths != '' }}
+        if: ${{ inputs.native-package != '' || inputs.native-module != '' || inputs.testmon || inputs.testmon-data-paths != '' || inputs.testmon-always-run != '' }}
         env:
           WF_REPO: ${{ job.workflow_repository }}
           WF_SHA: ${{ job.workflow_sha }}
@@ -212,7 +223,7 @@ jobs:
           echo "shared scripts: $WF_REPO@$WF_SHA"
 
       - name: Check out the shared scripts
-        if: ${{ inputs.native-package != '' || inputs.native-module != '' || inputs.testmon || inputs.testmon-data-paths != '' || (job.workflow_sha != '' && job.workflow_repository != '') }}
+        if: ${{ inputs.native-package != '' || inputs.native-module != '' || inputs.testmon || inputs.testmon-data-paths != '' || inputs.testmon-always-run != '' || (job.workflow_sha != '' && job.workflow_repository != '') }}
         uses: actions/checkout@v7
         with:
           repository: ${{ job.workflow_repository }}
@@ -420,14 +431,17 @@ jobs:
           echo "$line"
           echo "$line" >> "$GITHUB_STEP_SUMMARY"
 
-      # Decides record / select / full for this event; fails on testmon-data-paths
-      # without testmon and when pytest-testmon is not in the job venv.
+      # Decides record / select / full for this event; fails on testmon-data-paths or
+      # testmon-always-run without testmon, on an always-run line that matches no tracked
+      # test file or resolves to a path with whitespace or a leading -, and when
+      # pytest-testmon is not in the job venv.
       - name: Testmon plan
         id: testmon-plan
-        if: ${{ steps.tested.outputs.skip != 'true' && (inputs.testmon || inputs.testmon-data-paths != '') }}
+        if: ${{ steps.tested.outputs.skip != 'true' && (inputs.testmon || inputs.testmon-data-paths != '' || inputs.testmon-always-run != '') }}
         env:
           TESTMON: ${{ inputs.testmon }}
           DATA_PATHS: ${{ inputs.testmon-data-paths }}
+          ALWAYS_RUN: ${{ inputs.testmon-always-run }}
           INPUTS_JSON: ${{ toJSON(inputs) }}
         run: bash .kayghd-ci/.github/scripts/testmon.sh plan
 
@@ -449,12 +463,15 @@ jobs:
           PREFIX: ${{ steps.testmon-plan.outputs.prefix }}
           MATCHED: ${{ steps.testmon-restore.outputs.cache-matched-key }}
           COVERAGE: ${{ inputs.coverage }}
+          ALWAYS_RUN_FILES: ${{ steps.testmon-plan.outputs.always-run }}
         run: bash .kayghd-ci/.github/scripts/testmon.sh decide
 
       - name: pytest
         if: ${{ steps.tested.outputs.skip != 'true' }}
         env:
           TESTMON_ARGS: ${{ steps.testmon-decide.outputs.pytest-args }}
+          ALWAYS_RUN_ARGS: ${{ steps.testmon-decide.outputs.always-run-args }}
+          ALWAYS_RUN_PATHS: ${{ steps.testmon-decide.outputs.always-run-paths }}
           COVERAGE: ${{ inputs.coverage }}
           GPU_LOCK: ${{ inputs.gpu-lock }}
           WAIT_MIN: ${{ inputs.gpu-lock-wait-minutes }}
@@ -472,8 +489,14 @@ jobs:
             # except --cov-fail-under=0 on a testmon run.
             cov_args=(--cov --cov-report=json:coverage.json --cov-report=term-missing:skip-covered)
           fi
+          # With testmon-always-run on a selected run, testmon-passes.sh runs the
+          # selection, then the always-run files without testmon.
+          pytest_cmd=(.venv/bin/pytest "${cov_args[@]}" "${tm_args[@]}")
+          if [[ -n "$ALWAYS_RUN_PATHS" ]]; then
+            pytest_cmd=(bash .kayghd-ci/.github/scripts/testmon-passes.sh "${#cov_args[@]}" "${cov_args[@]}")
+          fi
           if [[ "$GPU_LOCK" != true ]]; then
-            .venv/bin/pytest "${cov_args[@]}" "${tm_args[@]}" ${{ inputs.pytest-args }}
+            "${pytest_cmd[@]}" ${{ inputs.pytest-args }}
             exit
           fi
           # The host GPU lock (/tmp/gpu-queue.lock), shared with every other GPU user on the
@@ -546,7 +569,7 @@ jobs:
           GPU_LOCK_MARKER="$marker" env --default-signal=INT,QUIT "$Q" run "${q_opts[@]}" -- \
             env "GPU_LOCK_JOB=$GITHUB_REPOSITORY/$GITHUB_JOB" sh -c \
             ': >"$GPU_LOCK_MARKER"; nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader; exec "$@"' sh \
-            .venv/bin/pytest "${cov_args[@]}" "${tm_args[@]}" ${{ inputs.pytest-args }} 0<&0 &
+            "${pytest_cmd[@]}" ${{ inputs.pytest-args }} 0<&0 &
           qpid=$!
           trap 'stop 143' TERM
           trap 'stop 130' INT

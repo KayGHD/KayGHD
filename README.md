@@ -136,19 +136,20 @@ Testing both backends in one job is the caller's pytest suite, with a CI-only gu
 
 ### pytest-testmon selection
 
-`python-test.yml` can run only the tests that a pull request affects, using pytest-testmon. The selection is opt-in: a caller that sets neither input below runs the same steps as before.
+`python-test.yml` can run only the tests that a pull request affects, using pytest-testmon. The selection is opt-in: a caller that sets none of the inputs below runs the same steps as before.
 
 | `python-test.yml` input or output | Type, default | Contract |
 |---|---|---|
 | `testmon` (input) | boolean, `false` | Turns testmon on. `schedule` and `workflow_dispatch` runs run the whole suite and record; `pull_request` runs restore the newest record and run only the affected tests; every other event, `push` included, runs as without testmon. |
 | `testmon-data-paths` (input) | string, `''` | Newline-separated globs of non-Python files the tests read. A pull request that changes any of them runs the whole suite. Setting it without `testmon` fails the job. |
+| `testmon-always-run` (input) | string, `''` | Newline-separated paths or globs of test files that testmon cannot select (tests that read source as text, tests that run code only in a child process), relative to the repository root and without a leading `./`. On a selected run they run in a second pytest pass without testmon; on every other run they run with the suite when it collects them, so keep them under the caller's `testpaths`. Bash pattern rules: `*` also matches `/`, and a directory names the test files under it. Setting it without `testmon` fails the job; a line that matches no tracked test file fails the job on every event. |
 | `testmon-selected` (output) | `'true'` or `'false'` | `'true'` when pytest ran a selection (a subset of the tests). `'false'` on every other run, and for every caller without `testmon`. |
 | `testmon-line-coverage` (output) | `'true'` or `'false'` | `'true'` when `coverage.json` is line-only and the floor was not enforced (record and selected runs): skip the floor ratchet. `'false'` on every other run, and for every caller without `testmon`. |
 
 Behaviour per event:
 
 - **Record** (`schedule`, `workflow_dispatch`): the whole suite runs with `--testmon-noselect`; when `coverage` is on, it measures line coverage only and the coverage floor is not enforced. When the job succeeds, `.testmondata` is saved to the Actions cache under a key that carries the date.
-- **Select** (`pull_request`): the newest record for the same workflow inputs is restored. If one exists, is at most 8 days old, and the pull request changes no force-full path, pytest runs with `--testmon-forceselect`, so only the affected tests that also match the caller's `-m` run. When `coverage` is on, coverage is line-only, measured with a config derived from `pyproject.toml` (`--cov-config=$RUNNER_TEMP/kayghd-testmon/coverage.toml`), and the floor is off (`--cov-fail-under=0`); diff coverage still applies. Without such a record, when a force-full path changed, or when the line-only coverage config cannot be derived, the whole suite runs as without testmon.
+- **Select** (`pull_request`): the newest record for the same workflow inputs is restored. If one exists, is at most 8 days old, and the pull request changes no force-full path, pytest runs with `--testmon-forceselect`, so only the affected tests that also match the caller's `-m` run. The always-run files are left out of that selection (`--ignore`) and run afterwards in a second pytest pass with `--no-testmon` (and `--cov-append` when `coverage` is on); a failure in either pass fails the job, and the summary lists the files. When `coverage` is on, coverage is line-only, measured with a config derived from `pyproject.toml` (`--cov-config=$RUNNER_TEMP/kayghd-testmon/coverage.toml`), and the floor is off (`--cov-fail-under=0`); diff coverage still applies. Without such a record, when a force-full path changed, or when the line-only coverage config cannot be derived, the whole suite runs as without testmon.
 - **Full** (every other event): the whole suite runs, with no testmon option.
 
 Caller contract:
@@ -158,8 +159,10 @@ Caller contract:
 - The calling job's `cache-mode` is not below `write`.
 - The caller's `coverage-gates` job skips its ratchet and runs the diff-only check when `testmon-line-coverage == 'true'` (record and selected runs).
 - Testmon runs measure line coverage only, because pytest-testmon refuses branch coverage, and do not enforce the floor; every other run keeps branch coverage and the floor.
+- When `testmon-always-run` is set, `pytest-args` holds options only: a test path in it would widen the second pass to that path, so its tests could run twice (not refused, as `-k` with selection is not). Always-run files must match `test_*.py` or `*_test.py`. The second pass takes the caller's `pytest-args` whole, `-m`, `-k` and `-n` included, and the always-run paths follow it, so `pytest-args` must not end with an option that takes an optional value, such as `--cov`: that option would take the first path.
+- The record key's prefix hashes every input (`toJSON(inputs)`), so editing the `testmon-always-run` list, like any input change, leaves no matching record: pull requests run the whole suite until the next record run.
 - Every coverage setting lives in `pyproject.toml`. A `.coveragerc`, `.coveragerc.toml` or a `coverage:` section in `setup.cfg` or `tox.ini` turns selection off and fails a record run.
-- The runner provides `job.workflow_repository` and `job.workflow_sha` (testmon turns on the shared-scripts checkout), `git` able to fetch from `origin`, and `jq` and `sha256sum` on `PATH`.
+- The runner provides `job.workflow_repository` and `job.workflow_sha` (testmon turns on the shared-scripts checkout), `git` able to fetch from `origin`, and `jq` and `sha256sum` on `PATH`. When `testmon-always-run` is set, `git` must also be able to list the workspace's tracked files on every event (the plan step fails otherwise, where without the input a git fault only turns a pull request into a whole-suite run), and `env` must support `--default-signal` (GNU coreutils 8.31 or later), which `testmon-passes.sh` uses on every selected run, not only under the GPU lock.
 
 The 8-day rule: a record older than 8 days is not used, and the run is a whole-suite run. A weekly schedule keeps the newest record at most 7 days old while every scheduled run is green; a second missed or red week turns selection off.
 
