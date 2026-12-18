@@ -1232,3 +1232,123 @@ def test_script_runs_as_a_program(tmp_path):
     )
     assert proc.returncode == 0, proc.stderr
     assert "### Coverage gates" in proc.stdout
+
+
+# --- --no-ratchet -----------------------------------------------------------------------------
+
+_NOT_CHECKED_ROW = "| Floor (`fail_under`) | not checked |"
+_SKIPPED_LINE = "**Floor check:** skipped — a line-only (testmon) report"
+
+
+def _line_only_inputs(tmp_path, pyproject_body, *, files=None):
+    """A line-only report (no branch data) and a pyproject holding ``pyproject_body``."""
+    cov = _cov(
+        files or {"src/pkg/a.py": _file([1, 2, 3, 4], [5])},
+        branch=False,
+        totals={"percent_covered": 80.0, "percent_statements_covered": 80.0},
+    )
+    cov_path = tmp_path / "coverage.json"
+    cov_path.write_text(json.dumps(cov))
+    return cov_path, _pyproject(tmp_path, pyproject_body)
+
+
+def test_no_ratchet_skips_a_missing_fail_under(tmp_path):
+    cov_path, pyproject = _line_only_inputs(tmp_path, "[tool.coverage.run]\nbranch = false\n")
+    rc, text = _run(tmp_path, cov_path, pyproject, "--no-ratchet")
+    assert rc == 0, text
+    assert _NOT_CHECKED_ROW in text
+    assert _SKIPPED_LINE in text
+
+
+def test_without_no_ratchet_a_missing_fail_under_is_still_an_input_error(tmp_path):
+    cov_path, pyproject = _line_only_inputs(tmp_path, "[tool.coverage.run]\nbranch = false\n")
+    rc, text = _run(tmp_path, cov_path, pyproject)
+    assert rc == 2, text
+    assert "has no [tool.coverage.report] fail_under to ratchet" in text
+
+
+def test_no_ratchet_passes_a_total_far_above_the_floor(tmp_path):
+    cov_path, pyproject = _write_inputs(tmp_path, floor=50, percent=95.5)
+    rc, text = _run(tmp_path, cov_path, pyproject, "--no-ratchet")
+    assert rc == 0, text
+    (tmp_path / "plain").mkdir()
+    rc, text = _run(tmp_path / "plain", cov_path, pyproject)
+    assert rc == 1, text
+    assert "more than 0.5 points above" in text
+
+
+def test_no_ratchet_passes_a_total_below_the_floor(tmp_path):
+    cov_path, pyproject = _write_inputs(tmp_path, floor=90, percent=66.67)
+    rc, text = _run(tmp_path, cov_path, pyproject, "--no-ratchet")
+    assert rc == 0, text
+    (tmp_path / "plain").mkdir()
+    rc, text = _run(tmp_path / "plain", cov_path, pyproject)
+    assert rc == 1, text
+    assert "below the floor" in text
+
+
+def test_no_ratchet_keeps_diff_coverage(tmp_path):
+    cov_path, pyproject = _write_inputs(tmp_path, files={"src/pkg/a.py": _file([1], [2, 3, 4])})
+    diff = tmp_path / "pr.diff"
+    diff.write_text(_diff_for("src/pkg/a.py", [1, 2, 3, 4]))
+    rc, text = _run(tmp_path, cov_path, pyproject, "--no-ratchet", "--diff-file", str(diff))
+    assert rc == 1, text
+    assert "25.00% (1/4 lines, 0/0 branches; needs 90%) FAIL" in text
+    assert _SKIPPED_LINE in text
+
+
+def test_render_summary_without_floor_or_ratchet():
+    t = gate.Totals(combined=80.0, lines=80.0, branches=None)
+    text = gate.render_summary(t, None, None, None, diff_threshold=90.0)
+    assert _NOT_CHECKED_ROW in text
+    assert (
+        "**Floor check:** skipped — a line-only (testmon) report; the floor is checked on full "
+        "runs" in text
+    )
+    assert "pass —" not in text and "FAIL —" not in text
+
+
+def test_no_ratchet_still_runs_the_source_root_checks(tmp_path):
+    _packages(tmp_path, "src/pkg")
+    cov_path, pyproject = _line_only_inputs(
+        tmp_path, '[tool.coverage.report]\nomit = ["src/pkg/gen.py"]\n'
+    )
+    rc, text = _run(
+        tmp_path,
+        cov_path,
+        pyproject,
+        "--no-ratchet",
+        "--source-root",
+        "src/pkg",
+        "--repo-root",
+        str(tmp_path),
+    )
+    assert rc == 2, text
+    assert "--source-root cannot vouch" in text
+
+
+def test_no_ratchet_still_refuses_an_unreadable_pyproject(tmp_path):
+    cov_path, _ = _line_only_inputs(tmp_path, "")
+    rc, text = _run(tmp_path, cov_path, tmp_path / "absent.toml", "--no-ratchet")
+    assert rc == 2, text
+    assert "cannot read" in text
+
+
+def test_no_ratchet_ignores_a_malformed_fail_under(tmp_path):
+    cov_path, pyproject = _line_only_inputs(
+        tmp_path, '[tool.coverage.report]\nfail_under = "high"\n'
+    )
+    rc, text = _run(tmp_path, cov_path, pyproject, "--no-ratchet")
+    assert rc == 0, text
+    assert _NOT_CHECKED_ROW in text
+    (tmp_path / "plain").mkdir()
+    rc, text = _run(tmp_path / "plain", cov_path, pyproject)
+    assert rc == 2, text
+    assert "fail_under must be a number" in text
+
+
+def test_no_ratchet_still_refuses_malformed_toml(tmp_path):
+    cov_path, pyproject = _line_only_inputs(tmp_path, "[tool.coverage")
+    rc, text = _run(tmp_path, cov_path, pyproject, "--no-ratchet")
+    assert rc == 2, text
+    assert "cannot read" in text

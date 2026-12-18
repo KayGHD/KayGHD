@@ -11,9 +11,10 @@ Reads the ``coverage.json`` the shared test workflow uploads and the repo's own
   (tests, workflows, docs) are not counted; the summary names the changed ``.py`` files among
   the latter (files with added lines; a literal ``run.omit`` exemption is named as not gated
   instead), so added Python outside the measured packages is visible in the summary.
-* **ratchet** (every event): fails when the measured total, rounded to the report's
-  ``precision``, is more than ``--ratchet-slack`` above ``fail_under`` (naming the floor to
-  commit) or below ``fail_under``.
+* **ratchet** (every event, unless ``--no-ratchet``, which skips the floor and its
+  ``fail_under`` read for a line-only report): fails when the measured total, rounded to the
+  report's ``precision``, is more than ``--ratchet-slack`` above ``fail_under`` (naming the
+  floor to commit) or below ``fail_under``.
 
 ``--source-root`` contract (the flag repeats, once per measured package directory): the report
 must list every module under each root (coverage's ``source=`` does, executed or not, and
@@ -173,12 +174,17 @@ def parse_changed_lines(diff_text: str) -> dict[str, set[int]]:
     return changed
 
 
-def read_floor(pyproject: Path) -> tuple[float, int]:
-    """``(fail_under, precision)`` from ``[tool.coverage.report]``; precision defaults to 0."""
+def _read_pyproject(pyproject: Path) -> dict:
+    """``pyproject`` parsed as TOML; an unreadable or malformed file raises ``GateError``."""
     try:
-        data = tomllib.loads(pyproject.read_text())
+        return tomllib.loads(pyproject.read_text())
     except (OSError, tomllib.TOMLDecodeError) as e:
         raise GateError(f"cannot read {pyproject}: {e}") from e
+
+
+def read_floor(pyproject: Path) -> tuple[float, int]:
+    """``(fail_under, precision)`` from ``[tool.coverage.report]``; precision defaults to 0."""
+    data = _read_pyproject(pyproject)
     report = data.get("tool", {}).get("coverage", {}).get("report", {})
     if "fail_under" not in report:
         raise GateError(f"{pyproject} has no [tool.coverage.report] fail_under to ratchet")
@@ -436,8 +442,8 @@ def _pct(value: float | None) -> str:
 
 def render_summary(
     t: Totals,
-    floor: float,
-    r: RatchetResult,
+    floor: float | None,
+    r: RatchetResult | None,
     d: DiffResult | None,
     *,
     diff_threshold: float,
@@ -446,7 +452,9 @@ def render_summary(
 ) -> str:
     """The Markdown block the gate writes to the job summary. ``exempted`` lists the changed
     files a literal ``run.omit`` took out of the report, which the diff gate never scores;
-    ``unmeasured`` lists the other changed ``.py`` files the report does not list."""
+    ``unmeasured`` lists the other changed ``.py`` files the report does not list.
+    ``floor=None`` (the floor was not read) renders the floor row as ``not checked``;
+    ``r=None`` (the ratchet did not run) renders the floor check as skipped."""
     out = [
         "### Coverage gates",
         "",
@@ -455,7 +463,7 @@ def render_summary(
         f"| Total (lines + branches) | {_pct(t.combined)} |",
         f"| Lines | {_pct(t.lines)} |",
         f"| Branches | {_pct(t.branches)} |",
-        f"| Floor (`fail_under`) | {_fmt_floor(floor)} |",
+        f"| Floor (`fail_under`) | {'not checked' if floor is None else _fmt_floor(floor)} |",
     ]
     if d is None:
         diff_cell = "not a pull request"
@@ -474,7 +482,11 @@ def render_summary(
             "",
             f"Diff scope: {d.changed_files} changed files, {d.matched_files} matched the report",
         ]
-    out += ["", f"**Floor check:** {'pass' if r.ok else 'FAIL'} — {r.message}"]
+    if r is None:
+        floor_check = "skipped — a line-only (testmon) report; the floor is checked on full runs"
+    else:
+        floor_check = f"{'pass' if r.ok else 'FAIL'} — {r.message}"
+    out += ["", f"**Floor check:** {floor_check}"]
     if d is not None and (d.missing or d.missing_branches):
         out += ["", "**Changed lines not covered:**", ""]
         for path in sorted(set(d.missing) | set(d.missing_branches)):
@@ -573,6 +585,12 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--diff-threshold", type=float, default=90.0)
     p.add_argument("--ratchet-slack", type=float, default=0.5)
     p.add_argument("--summary", type=Path, help="append the Markdown summary here")
+    p.add_argument(
+        "--no-ratchet",
+        action="store_true",
+        help="skip the floor ratchet and the fail_under read (a line-only testmon report); "
+        "diff coverage still runs",
+    )
     return p
 
 
@@ -592,7 +610,12 @@ def main(argv: list[str] | None = None) -> int:
             cov = json.loads(args.coverage_json.read_text())
         except (OSError, ValueError) as e:
             raise GateError(f"cannot read coverage report {args.coverage_json}: {e}") from e
-        floor, precision = read_floor(args.pyproject)
+        floor: float | None = None
+        precision = 0
+        if args.no_ratchet:
+            _read_pyproject(args.pyproject)
+        else:
+            floor, precision = read_floor(args.pyproject)
         t = totals(cov)
         roots: list[Path] = args.source_root or []
         omitted: frozenset[str] = frozenset()
@@ -634,7 +657,11 @@ def main(argv: list[str] | None = None) -> int:
         _emit(f"### Coverage gates\n\n**Could not run:** {e}\n", args.summary)
         sys.stdout.write(f"::error::coverage gates could not run: {e}\n")
         return 2
-    r = ratchet(t.combined, floor, slack=args.ratchet_slack, precision=precision)
+    r = (
+        None
+        if floor is None
+        else ratchet(t.combined, floor, slack=args.ratchet_slack, precision=precision)
+    )
     d = None if changed is None else diff_coverage(cov, changed, repo_root=args.repo_root)
     reported = _report_files(cov, args.repo_root)
     exempted = sorted(p for p in omitted & set(changed or ()) if p not in reported)
@@ -652,7 +679,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     _emit(summary, args.summary)
     diff_ok = d is None or d.percent is None or d.percent >= args.diff_threshold
-    return 0 if (r.ok and diff_ok) else 1
+    return 0 if ((r is None or r.ok) and diff_ok) else 1
 
 
 if __name__ == "__main__":

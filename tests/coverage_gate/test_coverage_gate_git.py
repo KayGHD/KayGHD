@@ -86,11 +86,14 @@ def _cov(files):
     }
 
 
-def _run_gate(tmp_path, repo, cov, *extra, floor=95, base="base"):
+def _run_gate(tmp_path, repo, cov, *extra, fail_under=95, base="base"):
+    """Run the gate on ``cov`` against ``repo``; ``fail_under=None`` writes a pyproject whose
+    ``[tool.coverage.report]`` has no ``fail_under``."""
     cov_path = tmp_path / "coverage.json"
     cov_path.write_text(json.dumps(cov))
     pyproject = tmp_path / "pyproject.toml"
-    pyproject.write_text(f"[tool.coverage.report]\nfail_under = {floor}\n")
+    floor_line = "" if fail_under is None else f"fail_under = {fail_under}\n"
+    pyproject.write_text(f"[tool.coverage.report]\n{floor_line}")
     summary = tmp_path / "summary.md"
     rc = gate.main(
         [
@@ -327,14 +330,22 @@ def _child_env(repo):
     return env
 
 
-def _real_report(repo, tmp_path, driver):
+def _real_report(repo, tmp_path, driver, *, branch=True):
     """Run ``driver`` (written to an uncommitted ``drive.py``) under real coverage.py with
-    ``--branch --source=pkg`` and return the JSON report's path. coverage.py also reads
+    ``--branch --source=pkg`` and return the JSON report's path. ``branch=False`` drops
+    ``--branch``, so the report is line-only. coverage.py also reads
     ``repo/pyproject.toml``'s ``[tool.coverage.*]`` when the test writes one."""
     (repo / "drive.py").write_text(driver)
     env = _child_env(repo)
     data = repo / ".coverage-e2e"
-    run = [sys.executable, "-m", "coverage", "run", "--branch", "--source=pkg"]
+    run = [
+        sys.executable,
+        "-m",
+        "coverage",
+        "run",
+        *(["--branch"] if branch else []),
+        "--source=pkg",
+    ]
     subprocess.run(
         [*run, f"--data-file={data}", "drive.py"],
         cwd=repo,
@@ -435,3 +446,27 @@ def test_end_to_end_with_a_real_branch_coverage_report(git_env, tmp_path):
     assert "- `src/pkg/mod.py`: 8, 6->8" in text
     assert "3/4 lines, 1/2 branches" in text
     assert "66.67%" in text
+
+
+def test_end_to_end_no_ratchet_on_a_line_only_report(git_env, tmp_path):
+    """A line-only report on a PR merge ref, with no ``fail_under`` anywhere: ``--no-ratchet``
+    scores the changed statements alone and skips the floor."""
+    repo = tmp_path / "repo"
+    _init(repo)
+    _write(repo, "src/pkg/__init__.py", "")
+    _write(repo, "src/pkg/mod.py", _BASE_MOD)
+    _commit(repo, "fork point")
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write(repo, "src/pkg/mod.py", _FEATURE_MOD)
+    _commit(repo, "feature: g")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "-q", "--no-ff", "--no-edit", "feature")  # HEAD = the merge ref
+    report = _real_report(
+        repo, tmp_path, "from pkg.mod import f, g\nf(1)\ng(True)\ng(False)\n", branch=False
+    )
+    cov = json.loads(report.read_text())
+    assert not cov["meta"]["branch_coverage"]
+    rc, text = _run_gate(tmp_path, repo, cov, "--no-ratchet", base="HEAD^1", fail_under=None)
+    assert rc == 0, text
+    assert "100.00% (4/4 lines, 0/0 branches; needs 90%) pass" in text
+    assert "| Floor (`fail_under`) | not checked |" in text
