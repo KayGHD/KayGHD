@@ -18,6 +18,7 @@ Requires Python 3.11 or later (tomllib).
 
 import configparser
 import functools
+import importlib.machinery
 import importlib.util
 import json
 import os
@@ -135,14 +136,43 @@ def checked_location(entry: str, key: str, location: str, workspace: str) -> str
     return real
 
 
+def find_spec_quietly(name: str) -> importlib.machinery.ModuleSpec | None:
+    """`importlib.util.find_spec(name)` with file descriptors 1 and 2 on /dev/null.
+
+    Whatever the imported parents of name write through `sys.stdout`, `sys.stderr` or straight
+    to those descriptors is discarded; both streams are flushed before the redirect and again
+    before the descriptors are restored. Exceptions propagate after the restore.
+    """
+    sys.stdout.flush()
+    sys.stderr.flush()
+    saved = [os.dup(1), os.dup(2)]
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(devnull, 1)
+        os.dup2(devnull, 2)
+        return importlib.util.find_spec(name)
+    finally:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.dup2(saved[0], 1)
+        os.dup2(saved[1], 2)
+        for fd in (*saved, devnull):
+            os.close(fd)
+
+
 def resolve(entry: str, key: str, workspace: str) -> list[str] | None:
     """The workspace-relative directories that stand for package entry, in import order.
 
     None for a top-level module inside the workspace, which stays named as it is. Refuses a
     name the running interpreter cannot import, one without a source file, a dotted module,
-    and any package or module location that is installed or not inside the workspace.
+    and any package or module location that is installed or not inside the workspace. A
+    parent package that raises, or exits, while it is imported gives a `cannot resolve` refusal.
     """
-    spec = importlib.util.find_spec(entry)
+    try:
+        spec = find_spec_quietly(entry)
+    except (Exception, SystemExit) as exc:
+        message = " ".join(str(exc).split())
+        raise Refusal(f"{key}: cannot resolve {entry}: {type(exc).__name__}: {message}") from exc
     if spec is None:
         raise Refusal(f"{key}: {entry} is not importable from the job venv {EDITABLE}")
     locations = list(spec.submodule_search_locations or [])
@@ -168,7 +198,8 @@ def source_entries(table: dict, workspace: str) -> None:
 
     Entries that are directories under workspace, and top-level modules inside it, stay as
     they are; every other entry is replaced, in its position, by the directories `resolve`
-    gives. Refuses a source that is not an array of strings and an entry containing $.
+    gives. Refuses a source that is not an array of strings and an entry containing $. Turns
+    off bytecode writing first, so importing a dotted name's parents writes no `__pycache__`.
     """
     run = table["run"]
     if "source" not in run:
@@ -177,6 +208,7 @@ def source_entries(table: dict, workspace: str) -> None:
     source = run["source"]
     if not isinstance(source, list):
         raise Refusal(f"{key} is not an array")
+    sys.dont_write_bytecode = True
     rewritten = []
     for entry in source:
         if not isinstance(entry, str):

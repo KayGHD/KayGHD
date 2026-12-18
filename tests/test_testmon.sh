@@ -1328,4 +1328,56 @@ run_lcc "PYTHONPATH=$SANDBOX"
 assert_outside_refusal C45 ws "outside the workspace" /ws
 teardown_sandbox
 
+# C25 a parent package that raises on import gives a one-line refusal, not a traceback
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource = ["boom.child"]\nbranch = true\n' >pyproject.toml
+mk_pkg src/boom/child
+printf 'raise RuntimeError("needs a GPU")\n' >src/boom/__init__.py
+run_lcc "PYTHONPATH=$S"
+assert_refusal C25 "run.source: cannot resolve boom.child: RuntimeError: needs a GPU"
+assert_not_contains "$OUT" Traceback "C25 no traceback"
+assert_eq 1 "$(wc -l <<<"$OUT")" "C25 line count"
+teardown_sandbox
+
+# C25b a parent package that calls sys.exit is refused, and its output is not seen
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource = ["ex.child"]\nbranch = true\n' >pyproject.toml
+mk_pkg src/ex/child
+printf 'import sys; sys.stderr.write("bye\\n"); sys.exit(3)\n' >src/ex/__init__.py
+run_lcc "PYTHONPATH=$S"
+assert_refusal C25b "run.source: cannot resolve ex.child: SystemExit: 3"
+teardown_sandbox
+
+# C25c what a parent package writes on import, buffered or not, does not reach the output
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource = ["noisy.child", "kayghd_absent_pkg"]\nbranch = true\n' \
+  >pyproject.toml
+mk_pkg src/noisy/child
+cat >src/noisy/__init__.py <<'EOF'
+import logging, os, sys
+print("out noise")
+sys.stderr.write("err noise\n")
+os.write(2, b"fd2 noise\n")
+logging.warning("log noise")
+sys.stderr.write("partial err")
+EOF
+run_lcc "PYTHONPATH=$S"
+assert_refusal C25c \
+  "run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)"
+teardown_sandbox
+
+# C26 a dotted package is named by its directory, and its parent's import writes no bytecode
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource = ["rp.sub"]\nbranch = true\n' >pyproject.toml
+mk_pkg src/rp src/rp/sub
+run_lcc "PYTHONPATH=$S"
+assert_eq 0 "$RC" "C26 exit"
+assert_out C26 '{"tool": {"coverage": {"run": {"source": ["src/rp/sub"], "branch": false}}}}'
+[[ ! -e src/rp/__pycache__ ]] || fail "C26 src/rp/__pycache__ written"
+teardown_sandbox
+
 finish
