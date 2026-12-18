@@ -1427,4 +1427,54 @@ assert_out C26 '{"tool": {"coverage": {"run": {"source": ["src/rp/sub"], "branch
 [[ ! -e src/rp/__pycache__ ]] || fail "C26 src/rp/__pycache__ written"
 teardown_sandbox
 
+# C31 source_pkgs entries move into source, after its own entries; other keys stay
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource_pkgs = ["pkg"]\nsource = ["scripts/w"]\nsource_dirs = ["lib"]\ninclude = ["src/*"]\nbranch = true\n' >pyproject.toml
+mk_pkg src/pkg
+mkdir -p scripts/w lib
+run_lcc "PYTHONPATH=$S"
+assert_eq 0 "$RC" "C31 exit"
+assert_out C31 '{"tool": {"coverage": {"run": {"source": ["scripts/w", "src/pkg"], "source_dirs": ["lib"], "include": ["src/*"], "branch": false}}}}'
+teardown_sandbox
+
+# C32 a top-level module stays in source_pkgs; a package moves into a new source
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource_pkgs = ["pkg", "single"]\nbranch = true\n' >pyproject.toml
+mk_pkg src/pkg
+: >src/single.py
+run_lcc "PYTHONPATH=$S"
+assert_eq 0 "$RC" "C32 exit"
+assert_out C32 '{"tool": {"coverage": {"run": {"source_pkgs": ["single"], "source": ["src/pkg"], "branch": false}}}}'
+teardown_sandbox
+
+# C37 a source_pkgs entry that is not importable is refused under its own key
+setup_sandbox
+printf '[tool.coverage.run]\nsource_pkgs = ["kayghd_absent_pkg"]\nbranch = true\n' >pyproject.toml
+run_lcc
+assert_refusal C37 \
+  "run.source_pkgs: kayghd_absent_pkg is not importable from the job venv (install the project editable)"
+teardown_sandbox
+
+# C42 a source_pkgs entry that is only a directory is not importable: no directory shortcut
+setup_sandbox
+printf '[tool.coverage.run]\nsource_pkgs = ["scripts/w"]\nbranch = true\n' >pyproject.toml
+mkdir -p scripts/w
+run_lcc
+assert_refusal C42 \
+  "run.source_pkgs: scripts/w is not importable from the job venv (install the project editable)"
+teardown_sandbox
+
+# C43 a source_pkgs package writes no bytecode while resolved
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource_pkgs = ["rp.sub"]\nbranch = true\n' >pyproject.toml
+mk_pkg src/rp src/rp/sub
+run_lcc "PYTHONPATH=$S"
+assert_eq 0 "$RC" "C43 exit"
+assert_out C43 '{"tool": {"coverage": {"run": {"source": ["src/rp/sub"], "branch": false}}}}'
+[[ ! -e src/rp/__pycache__ ]] || fail "C43 src/rp/__pycache__ written"
+teardown_sandbox
+
 finish

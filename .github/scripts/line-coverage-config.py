@@ -4,13 +4,24 @@
 Usage: line-coverage-config.py <pyproject.toml> <out.toml>
 
 Writes <out.toml> holding the `tool.coverage` table of <pyproject.toml>, copied whole, with
-`run.branch` set to false and nothing else changed. coverage.py reads the output exactly as
-it reads those tables in pyproject.toml. The parent directory of <out.toml> is created.
+`run.branch` set to false. Each package-name entry of `run.source` and `run.source_pkgs` is
+named by its directory relative to the directory of <pyproject.toml>, as the running
+interpreter resolves it; the `source_pkgs` rewrites land in `source`. Directory entries of
+`source`, top-level modules inside that directory, `source_dirs` and `include` stay as they
+are, and everything else is unchanged. coverage.py reads the output exactly as it reads those
+tables in pyproject.toml. The parent directory of <out.toml> is created.
+
+It must run under the job venv's interpreter with the current directory set to the directory
+of <pyproject.toml>, so that the packages resolve as the tests import them.
 
 Exit 0 with the file written, or exit 1 with one line on stderr giving the reason and no
 file written. It refuses when coverage.py would take its settings from somewhere other than
 pyproject.toml (a .coveragerc, .coveragerc.toml, or a `coverage:` section in setup.cfg or
 tox.ini, looked up beside pyproject.toml), when a value has a type it cannot write, and when
+a source entry is not a list or string, contains `$`, cannot be resolved (a parent package
+that raises or exits during resolution gives `cannot resolve`), is not importable, resolves to
+an installed copy in the interpreter's library paths or outside that directory or to its
+root, resolves to a path containing `$`, has no source file, or is a submodule, and when
 the written text does not parse back to the table it was derived from.
 
 Requires Python 3.11 or later (tomllib).
@@ -149,7 +160,7 @@ def reinstate(name: str, fd: int, stream: TextIO) -> None:
             stream.flush()
     finally:
         if stream.closed:
-            stream = open(
+            stream = open(  # noqa: SIM115 - the stream outlives this call
                 fd, "w", encoding=stream.encoding, errors=stream.errors, buffering=1, closefd=False
             )
         setattr(sys, name, stream)
@@ -217,34 +228,54 @@ def resolve(entry: str, key: str, workspace: str) -> list[str] | None:
     return None
 
 
-def source_entries(table: dict, workspace: str) -> None:
-    """Name each package entry of table["run"]["source"] by its directory, in place.
+def entry_directories(entry: object, key: str, workspace: str, dirs_ok: bool) -> list[str] | None:
+    """The directories that name package entry, or None when the entry stays as it is.
 
-    Entries that are directories under workspace, and top-level modules inside it, stay as
-    they are; every other entry is replaced, in its position, by the directories `resolve`
-    gives. Refuses a source that is not an array of strings and an entry containing $. Turns
-    off bytecode writing first, so importing a dotted name's parents writes no `__pycache__`.
+    Refuses an entry that is not a string and one containing $. With dirs_ok, an entry that is
+    a directory under workspace stays as it is without being resolved.
+    """
+    if not isinstance(entry, str):
+        raise Refusal(f"{key}: {entry!r} is not a string")
+    if "$" in entry:
+        raise Refusal(f"{key}: {entry} contains $, {DOLLAR}")
+    if dirs_ok and os.path.isdir(os.path.join(workspace, entry)):
+        return None
+    return resolve(entry, key, workspace)
+
+
+def source_entries(table: dict, workspace: str) -> None:
+    """Name each package entry of table["run"]["source"] and ["source_pkgs"] by its directory.
+
+    In `source`, entries that are directories under workspace, and top-level modules inside
+    it, stay as they are; every other entry is replaced, in its position, by the directories
+    `resolve` gives. In `source_pkgs`, every entry is resolved; the ones `resolve` rewrites are
+    appended to `source` (created when absent) after its own entries, the others stay in
+    `source_pkgs`, and the key is dropped when none is left. Refuses a value that is not an
+    array of strings and an entry containing $. Turns off bytecode writing first, so importing
+    a dotted name's parents writes no `__pycache__`.
     """
     run = table["run"]
-    if "source" not in run:
-        return
-    key = "run.source"
-    source = run["source"]
-    if not isinstance(source, list):
-        raise Refusal(f"{key} is not an array")
     sys.dont_write_bytecode = True
-    rewritten = []
-    for entry in source:
-        if not isinstance(entry, str):
-            raise Refusal(f"{key}: {entry!r} is not a string")
-        if "$" in entry:
-            raise Refusal(f"{key}: {entry} contains $, {DOLLAR}")
-        if os.path.isdir(os.path.join(workspace, entry)):
-            rewritten.append(entry)
-            continue
-        directories = resolve(entry, key, workspace)
-        rewritten.extend([entry] if directories is None else directories)
-    run["source"] = rewritten
+    for name in ("source", "source_pkgs"):
+        if name in run and not isinstance(run[name], list):
+            raise Refusal(f"run.{name} is not an array")
+    source = []
+    for entry in run.get("source", []):
+        directories = entry_directories(entry, "run.source", workspace, True)
+        source.extend([entry] if directories is None else directories)
+    kept = []
+    for entry in run.get("source_pkgs", []):
+        directories = entry_directories(entry, "run.source_pkgs", workspace, False)
+        if directories is None:
+            kept.append(entry)
+        else:
+            source.extend(directories)
+    if "source" in run or source:
+        run["source"] = source
+    if kept:
+        run["source_pkgs"] = kept
+    else:
+        run.pop("source_pkgs", None)
 
 
 def derive(pyproject: Path) -> str:
