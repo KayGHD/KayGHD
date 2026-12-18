@@ -3,7 +3,7 @@ Spec: docs/specs/2026-12-18-shared-coverage-gate.md
 Status: Draft for review
 Effort: about 1.75 days (Task 1 0.25 d, Task 2 0.5 d, Task 3 0.5 d, Task 4 0.25 d, Task 5 0.25 d); spec §5.4 dogfood and §8 phase 6 are the orchestrator's and excluded
 Dependencies: #20, #21, #26, #27 merged (`b7a642e`, this branch's base); spec commit `23bd232`. External: kayghd-toolkit commit `d6388435` reachable from `~/source/repos/kayghd-toolkit` (fetch first if `git cat-file -t` fails).
-Last revised: 2026-12-18
+Last revised: 2026-12-18 (plan review r1 triaged)
 Skeleton:
   - "Task 1: carry coverage_gate.py and its three test files verbatim from kayghd-toolkit d6388435; add tests/test_coverage_gate_py.sh (153 passed)"
   - "Task 2: --no-ratchet in coverage_gate.py (parser, pyproject read split out of read_floor, main, render_summary); §5.1 cases and the _real_report branch keyword"
@@ -35,7 +35,7 @@ Skeleton:
 - No tag moves, no push, no action in any other repository (dogfood §5.4 is the orchestrator's).
 - Docstrings and comments state contracts only: no issue/PR numbers, SHAs, dates, spec-§ labels or measurements in code, comments, test names or test docstrings (`~/.claude/reference/docstring-hygiene.md`). Header comments of new test files follow the existing `tests/*.sh` style.
 - Tests: each task runs only its focused tests, as blocking calls. The orchestrator runs `bash tests/run.sh` between tasks; after Task 3 it expects `tests/run.sh: all 12 file(s) passed` (today's 10 plus 2).
-- Lint for Python touched by Task 2: `uvx ruff check` and `uvx black -l 100 --check` on `.github/scripts/coverage_gate.py` and `tests/coverage_gate/`. If the verbatim carry already fails either before Task 2's edits, report it and do not reformat carried lines.
+- Lint for Python touched by Task 2: `uvx ruff check` and `uvx black -l 100 --check` on `.github/scripts/coverage_gate.py` and `tests/coverage_gate/`. The verbatim carry has a ruff baseline under this host's settings (6 findings: FURB188 `coverage_gate.py:124`; PLW1510 `coverage_gate.py:508`, `:547`, `test_coverage_gate.py:1221`; RUF100 `test_coverage_gate.py:14`, `test_coverage_gate_git.py:20`), which Task 1 records; carried lines are never reformatted or fixed. Task 2 adds no finding beyond that baseline. Black passes on the carry.
 - Commits: one per task on `feat/29-shared-coverage-gate`, `<type>(<scope>): <summary>`, no closing keyword before `#29`, staged by path only (the plan and spec are the orchestrator's), ending with:
 
 ```
@@ -75,8 +75,8 @@ Expected: non-zero rc; pytest reports `no tests ran` / `file or directory not fo
 
 - [ ] **Step 4: Run to verify it passes**
 
-Run: `bash tests/test_coverage_gate_py.sh; echo rc=$?; git status --short`
-Expected: `153 passed`, `rc=0`; `git status` lists only the five new paths (no `__pycache__`, no `.pytest_cache`).
+Run: `bash tests/test_coverage_gate_py.sh; echo rc=$?; git status --short -uall; uvx ruff check --output-format concise .github/scripts/coverage_gate.py tests/coverage_gate > /tmp/ruff29-baseline.txt; cat /tmp/ruff29-baseline.txt`
+Expected: `153 passed`, `rc=0`; `git status` lists only the five new files (four carried plus the wrapper; no `__pycache__`, no `.pytest_cache`); the ruff baseline holds exactly the six findings named in Global Constraints. Record it in the task report.
 
 - [ ] **Step 5: Commit**
 
@@ -99,9 +99,9 @@ Effort: 0.5 d. Depends on Task 1. Difficulty: subtle (the TOML read must survive
 - Produces: `_read_pyproject(pyproject: Path) -> dict` — `tomllib.loads(pyproject.read_text())`, `OSError`/`TOMLDecodeError` → `GateError(f"cannot read {pyproject}: {e}")` (the message `read_floor` raises today). `read_floor` calls it; `main` calls it alone under `--no-ratchet`.
 - Produces: `render_summary(t, floor: float | None, r: RatchetResult | None, ...)` — `floor is None` → row cell `not checked`; `r is None` → the skipped floor line (Global Constraints). Existing positional-float callers unchanged.
 - Produces: `main` exit `0 if ((r is None or r.ok) and diff_ok) else 1`; `r = None if args.no_ratchet else ratchet(...)`.
-- Test helper change: `_real_report(..., branch: bool = True)` drops `--branch` from its `coverage run` argv when false.
+- Test helper changes in `test_coverage_gate_git.py`: `_real_report(..., branch: bool = True)` drops `--branch` from its `coverage run` argv when false, and its docstring states the keyword; `_run_gate(..., fail_under: float | None = <its current floor>)` writes no `fail_under` line when `None` (the carried helper hard-codes it in its pyproject); defaults keep every carried caller's behaviour.
 
-- [ ] **Step 1: Write the failing tests** — the eight §5.1 cases, names and assertions exactly as the spec rows: `test_no_ratchet_skips_a_missing_fail_under`, `test_without_no_ratchet_a_missing_fail_under_is_still_an_input_error`, `test_no_ratchet_passes_a_total_far_above_the_floor`, `test_no_ratchet_passes_a_total_below_the_floor`, `test_no_ratchet_keeps_diff_coverage` (summary has `25.00% (1/4 lines, 0/0 branches; needs 90%) FAIL`), `test_render_summary_without_floor_or_ratchet` (`render_summary(t, None, None, None, diff_threshold=90.0)`), `test_no_ratchet_still_runs_the_source_root_checks`, `test_no_ratchet_still_refuses_an_unreadable_pyproject`. Review Focus: `test_no_ratchet_ignores_a_malformed_fail_under` (`fail_under = "high"`: with the flag 0; without it 2 and `fail_under must be a number`); `test_no_ratchet_still_refuses_malformed_toml` (pyproject text `[tool.coverage`: with the flag 2 and `cannot read`). In the git suite: the `_real_report` keyword and `test_end_to_end_no_ratchet_on_a_line_only_report` (merge HEAD, `--base HEAD^1 --no-ratchet`, no `fail_under`; 0, summary diff cell has `0/0 branches`).
+- [ ] **Step 1: Write the failing tests** — the eight §5.1 cases, names and assertions exactly as the spec rows: `test_no_ratchet_skips_a_missing_fail_under`, `test_without_no_ratchet_a_missing_fail_under_is_still_an_input_error`, `test_no_ratchet_passes_a_total_far_above_the_floor`, `test_no_ratchet_passes_a_total_below_the_floor`, `test_no_ratchet_keeps_diff_coverage` (summary has `25.00% (1/4 lines, 0/0 branches; needs 90%) FAIL`), `test_render_summary_without_floor_or_ratchet` (`render_summary(t, None, None, None, diff_threshold=90.0)`), `test_no_ratchet_still_runs_the_source_root_checks`, `test_no_ratchet_still_refuses_an_unreadable_pyproject`. Review Focus: `test_no_ratchet_ignores_a_malformed_fail_under` (`fail_under = "high"`: with the flag 0; without it 2 and `fail_under must be a number`); `test_no_ratchet_still_refuses_malformed_toml` (pyproject text `[tool.coverage`: with the flag 2 and `cannot read`). In the git suite: the `_real_report` and `_run_gate` keywords and `test_end_to_end_no_ratchet_on_a_line_only_report` (`_real_report(..., branch=False)`, merge HEAD, `--base HEAD^1 --no-ratchet`, `_run_gate(..., fail_under=None)`; 0, summary diff cell has `0/0 branches`).
 
 - [ ] **Step 2: Run to verify it fails**
 
@@ -112,8 +112,8 @@ Expected: exit 1. Every new `main([... "--no-ratchet"])` case fails with argpars
 
 - [ ] **Step 4: Run to verify it passes**
 
-Run: `bash tests/test_coverage_gate_py.sh && uvx ruff check .github/scripts/coverage_gate.py tests/coverage_gate && uvx black -l 100 --check .github/scripts/coverage_gate.py tests/coverage_gate`
-Expected: `164 passed` (153 + 8 spec + 2 Review Focus + 1 git; at least 162 per spec §5.1), ruff `All checks passed!`, black `would be left unchanged`.
+Run: `bash tests/test_coverage_gate_py.sh; uvx ruff check --output-format concise .github/scripts/coverage_gate.py tests/coverage_gate; uvx black -l 100 --check .github/scripts/coverage_gate.py tests/coverage_gate`
+Expected: `164 passed` (153 + 8 spec + 2 Review Focus + 1 git; at least 162 per spec §5.1); ruff prints the six baseline findings by rule and file (line numbers may shift with Task 2's insertions) and no other, so none on a line Task 2 adds or changes; black `4 files would be left unchanged`.
 
 - [ ] **Step 5: Commit**
 
@@ -146,7 +146,7 @@ Effort: 0.5 d. Depends on Task 2 (case 7 needs the `--no-ratchet` script). Criti
 Run: `bash tests/test_coverage_gates_workflow.sh; echo rc=$?`
 Expected: non-zero rc; the extraction fails (`.github/workflows/coverage-gates.yml` missing, or `KeyError: 'gate'` before `extract_run` takes `JOB`).
 
-- [ ] **Step 3: Implement** — `extract_run` fourth argument; `coverage-gates.yml` from the §4.2 blueprint, `fetch-depth: 2` with the depth comment, "Download the test job's reports" with `continue-on-error: true` into `${{ runner.temp }}/kayghd-reports`, and a "Coverage gates" run body that: validates `LINE_ONLY` ∈ {`true`, `false`, ``} else prints the error and `exit 1`; builds a bash array `args` in the §5.2 case-1 order; reads `SOURCE_ROOTS` line by line, trims leading/trailing whitespace, skips blank lines, appends `--source-root=<line>`; appends `--no-ratchet` when `LINE_ONLY == true`, then `--base HEAD^1` when `EVENT_NAME == pull_request`; ends `uv run --no-project python .kayghd-ci/.github/scripts/coverage_gate.py "${args[@]}"`. Use only shell constructs python-test.yml's run bodies already use (spec §7 row 11). Add the actionlint entry.
+- [ ] **Step 3: Implement** — `extract_run` fourth argument; `coverage-gates.yml` from the §4.2 blueprint, `fetch-depth: 2` with the depth comment, "Download the test job's reports" with `continue-on-error: true` into `${{ runner.temp }}/kayghd-reports`, and a "Coverage gates" run body that: validates `LINE_ONLY` ∈ {`true`, `false`, ``} else prints the error and `exit 1`; builds a bash array `args` in the §5.2 case-1 order; reads `SOURCE_ROOTS` line by line, trims leading/trailing whitespace, skips blank lines, appends `--source-root=<line>`; appends `--no-ratchet` when `LINE_ONLY == true`, then `--base HEAD^1` when `EVENT_NAME == pull_request`; ends `uv run --no-project python .kayghd-ci/.github/scripts/coverage_gate.py "${args[@]}"`. Use only shell constructs python-test.yml's run bodies already use (spec §7 row 11). Comments in `coverage-gates.yml` cite python-test.yml steps by step name, never by line number, and carry no issue/PR numbers, SHAs or dates (docstring hygiene). Add the actionlint entry.
 
 - [ ] **Step 4: Run to verify it passes**
 
@@ -232,3 +232,12 @@ Claude-Session: https://claude.ai/code/session_01UUcb45JrcPuQRR2TgZxRbT"
 - Spec §5.4 dogfood D1-D5 and §8 phase 6: pushes scratch branches and PRs in marginalia and kayghd-toolkit.
 - `bash tests/run.sh` between task groups and at the end (`tests/run.sh: all 12 file(s) passed`).
 - Simplify, code review, verification, PR and merge.
+
+## Review triage
+
+Plan review r1 (`~/.local/state/kayghd-orchestration/KayGHD/29/plan-review/triage.jsonl`):
+
+- P1: applied — Global Constraints lint bullet names the six-finding ruff baseline on the carry; Task 1 Step 4 records it to `/tmp/ruff29-baseline.txt`; Task 2 Step 4 runs ruff and black with `;` and expects only baseline findings plus black's `4 files would be left unchanged`.
+- P2: applied — Task 1 Step 4 uses `git status --short -uall` and expects five new files (orchestrator corrected the count).
+- P3: applied — Task 2 Interfaces add `_run_gate(..., fail_under=None)` (default unchanged) and the `_real_report` docstring update; Step 1's git case uses both keywords.
+- P4: applied — Task 3 Step 3 requires `coverage-gates.yml` comments to cite python-test.yml steps by name, never by line number.
