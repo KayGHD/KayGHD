@@ -258,7 +258,8 @@ packaging ("Update packages, migrate to ESM").
   which is the workspace root in this job. Spike (§3.3 probe): `source = ["src/gov"]` (a
   path, like governalia's `src/governalia` and penstock's `scripts/dask_worker`), read from a
   derived file in another directory, measures the same file set as the plain run
-  (`['src/gov/__init__.py']` both).
+  (`['src/gov/__init__.py']` both). **Corrected:** a matching file set is not evidence of a
+  usable measurement. It cannot show lines that a testmon run drops (`docs/specs/2026-12-17-testmon-coverage-source.md` §2, §3.7).
 - `run.patch = ["subprocess"]` sets `parallel = True` in `post_process` (`config.py:574-575`).
   parsim sets `parallel = true` and `patch = ["subprocess"]` (tracker, Q-D). Spike (§3.3
   probe, with both settings and a test that runs code in a `subprocess`): the plain
@@ -897,7 +898,7 @@ host `python3`, cwd `$SANDBOX/ws`, out file `$SANDBOX/out/coverage.toml`). "Roun
 
 | Id | Input `pyproject.toml` | Expected |
 |---|---|---|
-| C1 | marginalia's shape: `run` `source=["marginalia"]`, `branch=true`; `report` `fail_under=96.5`, `precision=2`, `include_namespace_packages=true` | exit 0; round-trips; `report` keys unchanged, `fail_under` still `96.5` |
+| C1 | marginalia's shape: `run` `source=["marginalia"]`, `branch=true`; `report` `fail_under=96.5`, `precision=2`, `include_namespace_packages=true` | exit 0; round-trips; `report` keys unchanged, `fail_under` still `96.5`. **Corrected:** `source` is now rewritten to `["src/marginalia"]` (and C2's to `["src/parsim"]`); see `docs/specs/2026-12-17-testmon-coverage-source.md` §5.1 |
 | C2 | parsim's shape: `run` adds `parallel=true`, `patch=["subprocess"]` | exit 0; round-trips; `parallel` and `patch` unchanged |
 | C3 | governalia's shape: `source=["src/governalia"]` and no `include_namespace_packages` | exit 0; round-trips; `source` is the same relative string |
 | C4 | every value type the emitter handles: `paths = {src = ["src/", "/ci/*/src/"]}`, `exclude_also = ['if TYPE_CHECKING:', '\.\.\.$', 'raise NotImplementedError\("x"\)']` (backslashes, quotes), a float, a nested plugin table, a key with a dash, a string with a non-BMP character (`"pragma: no cover 🙈"` in `exclude_also`), and a string containing U+007F (DEL) | exit 0; round-trips |
@@ -976,9 +977,9 @@ Stages, in run order (V4 first: it is the baseline V1 is compared with):
   - `test` green; no testmon step executed (all four `skipped` in `gh run view --json jobs`);
   - outputs line `testmon-selected=false testmon-line-coverage=false`;
   - `coverage.json` with `meta.branch_coverage == true`; `coverage-gates` running and green.
-  Keep its passed/failed/skipped counts (pytest's final line in `gh run view --log`) and its
-  `coverage.json` `files` key set (`gh run download <id> -n reports`, `jq -S '.files | keys'`)
-  as the baseline. It is a branch-coverage whole-suite run of the scratch tree. The only
+  Keep its passed/failed/skipped counts (pytest's final line in `gh run view --log`) as the
+  baseline. **Corrected:** its `files` key set is no longer a baseline. The line-coverage check
+  is the local comparison in V1. It is a branch-coverage whole-suite run of the scratch tree. The only
   differences are the two removed inputs and the scratch job; `pytest-testmon` is installed
   but inactive without its flags (§3.3). Any existing caller run on `@v2` is also unaffected by
   construction (§4.7).
@@ -1068,7 +1069,7 @@ Close the draft PRs, delete the four branches and delete the scratch cache entry
 | 8 | (Resolved by V1: `Locate`/`Check out the shared scripts` passed on remote-gpu, `verify-steps.md` step 2.) Does the marginalia runner on remote-gpu provide `job.workflow_sha`/`job.workflow_repository`? `testmon` turns on `Locate this workflow's commit`, which fails the job when either is empty (`python-test.yml:162-172`). No python-test caller sets native inputs today, so this is unexercised there (#20 spec §4.5 says the same). | `[unspiked — risk]`. V1 shows it: the `Locate` step logs `shared scripts: KayGHD/KayGHD@<40 hex>`. If it fails with `job.workflow_repository='' job.workflow_sha=''`, stop. The remedy is a runner update on remote-gpu that provides the `job` context fields, an operator task. Testmon is not usable on that runner until then, and the spec does not add a fallback. |
 | 9 | How do testmon runs measure coverage, given that pytest-testmon refuses branch coverage? | Resolved by the user (Q-D = D1): line-only through a derived config (§4.3a), floor and ratchet off on testmon runs (§4.5), and a second output `testmon-line-coverage` (§4.1). Mechanism spiked (§3.3, §3.8); real-suite check in V1/V2. **Corrected:** the measurement is usable only with the derived config naming package sources by directory (`docs/specs/2026-12-17-testmon-coverage-source.md`). |
 | 10 | Does testmon tolerate coverage's `patch = ["subprocess"]` (parsim)? | Toy probe passes (§3.8: both runs complete and record the subprocess-only line). It is not refused. `[unspiked on parsim — risk]`: parsim is not the pilot. Its adoption runs one record run first, and a `TestmonException` or missing subprocess coverage there is a finding for that adoption, not for this change. |
-| 11 | Does the derived config reproduce the plain run's measured file set on a real suite? | `[unspiked on a real suite — risk]`. Toy spike matches (§3.8). V1's `files` key-set comparison settles it for marginalia. **Corrected:** the file set matched (164 = 164), but the lines did not. A file-set check cannot see dropped lines. The settling check is the per-file executed-line and covered-count comparison against a non-testmon run through the same derived config (`docs/specs/2026-12-17-testmon-coverage-source.md` §5.3). On marginalia's real suite it matched: 169 files, 24,691 of 25,325 lines, no per-file difference. |
+| 11 | Does the derived config reproduce the plain run's measured file set on a real suite? | `[unspiked on a real suite — risk]`. Toy spike matches (§3.8). V1's `files` key-set comparison settles it for marginalia. **Corrected:** the file set matched (164 = 164), but the lines did not. A file-set check cannot see dropped lines. The settling check is the per-file executed-line and covered-count comparison against a non-testmon run through the same derived config (`docs/specs/2026-12-17-testmon-coverage-source.md` §5.3). A probe on marginalia's real suite with a hand-written `source = ["src/marginalia"]` matched: 169 files, 24,691 of 25,325 lines, no per-file difference. The settling check, through the patched script's config, is that spec's §5.3, which has not run yet. |
 
 ## 8. Build sequence
 

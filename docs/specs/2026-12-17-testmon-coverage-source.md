@@ -113,7 +113,7 @@ Line numbers are at `73f430c` (this branch's base), read in this session.
   - Cases that set a package-name source: C1 `["marginalia"]` (`:801-817`), C2 `["parsim"]`
     (`:819-836`), C4 `["pkg"]` (`:855-885`), C6 `["a"]` (`:897-903`). C3 sets
     `["src/governalia"]` (`:838-853`), but no such directory exists in the sandbox. Cases run
-    up to C21 (`:1053-1060`). None of these names exists in the host `python3` (`find_spec`
+    up to C21 (`:1054-1061`). None of these names exists in the host `python3` (`find_spec`
     returned `None` for `pkg`, `a`, `marginalia`, `parsim`).
 
 ### 3.5 pytest-testmon 2.4.2: why package names lose lines
@@ -254,9 +254,17 @@ workspace when its `realpath` equals the workspace or starts with workspace + `/
    that pytest-cov uses (§3.6). `source_pkgs` entries skip this step, because coverage.py never
    treats them as directories (`:216`).
 3. **Resolve.** `importlib.util.find_spec(entry)`, the call coverage.py itself makes
-   (`inorout.py:105-123`). Any exception →
+   (`inorout.py:105-123`). An `Exception` or a `SystemExit` raised during the call (a parent
+   `__init__` may call `sys.exit`, which `except Exception` would let through) →
    `run.source: cannot resolve <entry>: <ExceptionType>: <message on one line>`. `None` →
-   `run.source: <entry> is not importable from the job venv`.
+   `run.source: <entry> is not importable from the job venv (install the project editable)`.
+   During the call, file descriptors 1 and 2 point at `/dev/null` (saved with `os.dup`, set
+   with `os.dup2`, restored in a `finally`), so whatever an imported parent prints, logs or
+   writes at the C level never reaches the script's stderr, and the refusal stays the one
+   line `derive_config` reads (`testmon.sh:245-249`). Spike (this session,
+   `/tmp/spec27/s4.py`, host `python3`): a parent that prints, writes to `sys.stderr`, writes
+   to fd 2 with `os.write` and calls `logging.warning` gave no output, and a parent calling
+   `sys.exit(3)` came back as `SystemExit: 3`.
 4. **Package** (`spec.submodule_search_locations` non-empty): each location, in the order
    `find_spec` gives, must be inside the workspace. If one is not →
    `run.source: <entry> resolves to <realpath>, outside the workspace (install the project editable)`.
@@ -304,7 +312,12 @@ adds no import that a coverage run would not make.
   a name fails step 3 with `is not importable from the job venv`. Emulating pytest's `sys.path`
   rules (ini `pythonpath`, `rootdir`/`conftest` insertion, import modes) would duplicate pytest
   and still miss cases. A flat-layout package at the workspace root is already a directory,
-  caught by step 2 before any resolution. penstock and plant-peeper set `pythonpath = ["src"]`,
+  caught by step 2 before any resolution. A flat-layout top-level *module* (`mod.py` at the
+  workspace root, project not installed) is not: coverage.py classifies `source` entries only
+  by `os.path.isdir` (§3.6), so no file path can stand for it. The script's `sys.path` holds
+  its own directory, not the workspace, so step 3 refuses it, and the refusal's remedy, install
+  the project editable, makes it resolve to a module inside the workspace (step 5). No caller
+  has this layout (§3.8). penstock and plant-peeper set `pythonpath = ["src"]`,
   but both are installed editable and resolve (§3.8).
 - **Namespace packages are rewritten to every portion.** That is the directory set coverage.py
   would match by name, as long as every portion is inside the workspace. One reporting
@@ -317,9 +330,16 @@ adds no import that a coverage run would not make.
 - **`source_pkgs` is handled, not refused.** It is the same failure (§3.7 row 3), and
   refusing it would leave a valid caller config with no testmon coverage at all.
 
-`include_namespace_packages` reporting stays the same for regular packages. Both forms walk the
-same directory with the same flag (§3.6 unimported files), and the toy spike lists the same files
-under both settings (§3.7). For marginalia, §5.3 check 4 shows it on the real suite.
+On a run that imports the package (every whole-suite run), `include_namespace_packages`
+reporting stays the same for regular packages. Both forms walk the same directory with the same
+flag (§3.6 unimported files), and the toy spike lists the same files under both settings
+(§3.7). For marginalia, §5.3 check 4 shows it on the real suite. On a select run that never
+imports the package, the result differs, and that is an accepted cost. testmon does not collect
+deselected test files (`pytest_ignore_collect`, `testmon/pytest_testmon.py:631-635`), so the
+package may never be imported. The name form then walks nothing (`inorout.py:581-583`), and the
+directory form lists the package's files as unexecuted. Only the total of that run drops. The
+floor is off on testmon runs (§3.2 `cfg_args`), and diff coverage reads only the changed lines.
+§5.3 does not check select runs.
 
 ### 4.3 Code changes
 
@@ -346,7 +366,8 @@ named in `[tool.coverage.run] source` or `source_pkgs` must import from the job 
 directory inside the repository, as the editable install of `uv sync` gives. Testmon runs name
 it by that directory, because pytest-testmon drops the lines of a source named by package. A
 package that does not resolve that way turns selection off and fails a record run, and so does
-a dotted submodule.
+a dotted submodule. This includes a top-level module at the repository root of a project that is
+not installed.
 
 `python-test.yml`: there is no change. The `testmon-line-coverage` description stays true: the
 report is line-only, and now it is complete.
@@ -363,7 +384,12 @@ mechanism and points to this spec:
 - §5.3 V1: the `files` key-set comparison is replaced by a per-file executed-line and
   covered-count comparison against a non-testmon run through the same derived config (this
   spec §5.3).
-- §7 rows 2, 9 and 11: corrected resolutions.
+- §7 rows 2, 9 and 11: corrected resolutions. Row 11 reports the hand-written
+  directory-source probe and leaves the settling check to this spec's §5.3.
+- §3.8, the `src/gov` spike: a matching file set is not evidence of a usable measurement.
+- §5.1 C1/C2: the expected `source` is now `["src/marginalia"]` and `["src/parsim"]` (this
+  spec §5.1).
+- §5.3 V4: its `files` key set is no longer kept as a baseline.
 
 ## 5. Validation
 
@@ -395,8 +421,10 @@ New cases (`source` means `[tool.coverage.run] source`; `branch = true` in every
 |---|---|---|
 | C22 | penstock's shape: `source = ["penstock", "_penstock_render", "scripts/dask_worker"]`; `mk_pkg src/penstock src/_penstock_render`; `mkdir -p scripts/dask_worker` | exit 0; `run.source` = `["src/penstock", "src/_penstock_render", "scripts/dask_worker"]` |
 | C23 | flat layout: `source = ["pkg"]`; `mk_pkg pkg`; no `PYTHONPATH` | exit 0; `run.source` = `["pkg"]` (a directory by coverage's rule) |
-| C24 | `source = ["kayghd_absent_pkg"]` | exit 1; stderr exactly `run.source: kayghd_absent_pkg is not importable from the job venv`; no out file |
+| C24 | `source = ["kayghd_absent_pkg"]` | exit 1; stderr exactly `run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)`; no out file |
 | C25 | `source = ["boom.child"]`; `mk_pkg src/boom/child`; `src/boom/__init__.py` holds `raise RuntimeError("needs a GPU")` | exit 1; stderr exactly `run.source: cannot resolve boom.child: RuntimeError: needs a GPU`; one line; no `Traceback`; no out file |
+| C25b | `source = ["ex.child"]`; `mk_pkg src/ex/child`; `src/ex/__init__.py` writes `bye` to `sys.stderr` then calls `sys.exit(3)` | exit 1; stderr exactly `run.source: cannot resolve ex.child: SystemExit: 3`; no out file |
+| C25c | `source = ["noisy.child", "kayghd_absent_pkg"]`; `mk_pkg src/noisy/child`; `src/noisy/__init__.py` runs `print("out noise")`, `sys.stderr.write("err noise\n")`, `os.write(2, b"fd2 noise\n")`, `logging.warning("log noise")` | exit 1; stdout+stderr exactly `run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)` (no noise line) |
 | C26 | dotted package: `source = ["rp.sub"]`; `mk_pkg src/rp src/rp/sub` | exit 0; `run.source` = `["src/rp/sub"]`; no `src/rp/__pycache__` afterwards |
 | C27 | namespace package: `source = ["ns"]`; `src/ns/a.py` and `lib2/ns/b.py` (no `__init__.py`); `PYTHONPATH=$S:$SANDBOX/ws/lib2` | exit 0; `run.source` = `["src/ns", "lib2/ns"]` |
 | C28 | top-level module: `source = ["single"]`; `src/single.py` | exit 0; `run.source` = `["single"]` |
@@ -408,7 +436,7 @@ New cases (`source` means `[tool.coverage.run] source`; `branch = true` in every
 | C34 | `source = [1]`; then, separately, `source = "pkg"` | exit 1, stderr `run.source: 1 is not a string`; exit 1, stderr `run.source is not an array` |
 | C35 | `source = ["$SRC/pkg"]` (literal `$` in TOML) | exit 1; stderr exactly `run.source: $SRC/pkg contains $, which coverage expands from the environment` |
 | C36 | built-in: `source = ["sys"]`, no `PYTHONPATH` | exit 1; stderr exactly `run.source: sys has no source file` |
-| C37 | `source_pkgs = ["kayghd_absent_pkg"]` | exit 1; stderr exactly `run.source_pkgs: kayghd_absent_pkg is not importable from the job venv` |
+| C37 | `source_pkgs = ["kayghd_absent_pkg"]` | exit 1; stderr exactly `run.source_pkgs: kayghd_absent_pkg is not importable from the job venv (install the project editable)` |
 
 Decide cases, through `derive_config`, the stub venv and the host `python3`:
 
@@ -416,8 +444,8 @@ Decide cases, through `derive_config`, the stub venv and the host `python3`:
 |---|---|---|
 | D1, D4 and every `decide_ws` case | as today (`decide_ws` now makes `pkg/`) | unchanged expectations |
 | D10 | `decide_ws`, then `rmdir pkg`, `mk_pkg src/pkg`; `run_decide MODE=record PYTHONPATH=$S` | as D1's outputs and summary; the derived file parses to `{"tool": {"coverage": {"run": {"source": ["src/pkg"], "branch": false}}}}` |
-| D11 | `decide_ws`, then `rmdir pkg`; `run_decide MODE=record` | exit 1; output contains `::error::testmon: cannot derive a line-only coverage config: run.source: pkg is not importable from the job venv`; `$GITHUB_OUTPUT` has no `pytest-args` line |
-| D12 | D4's setup without `pkg/` (`rmdir pkg` after `decide_ws`) | exit 0; `selected=false`, `selection=full`, `line-coverage=false`, `pytest-args=` empty; summary exactly `testmon: whole suite — cannot derive a line-only coverage config: run.source: pkg is not importable from the job venv` |
+| D11 | `decide_ws`, then overwrite `pyproject.toml` with `source = ["kayghd_absent_pkg"]`, `branch = true`; `run_decide MODE=record` | exit 1; output contains `::error::testmon: cannot derive a line-only coverage config: run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)`; `$GITHUB_OUTPUT` has no `pytest-args` line |
+| D12 | D4's setup with D11's `pyproject.toml` | exit 0; `selected=false`, `selection=full`, `line-coverage=false`, `pytest-args=` empty; summary exactly `testmon: whole suite — cannot derive a line-only coverage config: run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)` |
 
 ### 5.2 Static checks
 
@@ -432,8 +460,9 @@ Decide cases, through `derive_config`, the stub venv and the host `python3`:
 The check runs the same tree three times, as `run.sh` in the probe directory did: a reference
 with today's derived config (package source, no testmon), then a control and a testmon record
 run through the **patched** script's config. Run it in the foreground on msi. Each run takes
-about 8 minutes. The scratch copy is not a git checkout, so every run is expected to end with
-the same 4 failed and 23 errors as the issue's runs, which keeps the comparison like for like.
+about 8 minutes. The scratch copy is not a git checkout, so some tests fail or error. The
+issue's runs had 4 failed and 23 errors on an older tree. The criterion is not those numbers but
+identical counts in all three runs (Expected 2).
 
 ```bash
 W=/tmp/kayghd-27-verify; K=/home/jakko/source/repos/KayGHD/.claude/worktrees/agent-a674014fbec3db071
@@ -517,9 +546,18 @@ Any difference: stop, keep `$W`, and debug before merge. Delete `$W` afterwards.
 
 | Phase | Work | Size |
 |---|---|---|
-| 1 | `tests/test_testmon.sh`: helpers, changed C1–C4, C6, `decide_ws`; new C22–C37, D10–D12 (red) | 0.25 d |
+| 1 | `tests/test_testmon.sh`: helpers, changed C1–C4, C6, `decide_ws`; new C22–C37 with C25b and C25c, D10–D12 (red) | 0.25 d |
 | 2 | `line-coverage-config.py` `source_entries` and the docstring (§4.3); to green | 0.25 d |
 | 3 | `testmon.sh` header comment, README bullet (§4.3); `bash tests/run.sh`, ruff, black (§5.2) | 0.1 d |
 | 4 | Real-suite check on msi (§5.3) | 0.4 d |
 
 ## Review triage
+
+s1: applied — `2026-12-16-testmon-selection.md` §3.8 `src/gov` spike, §5.1 C1/C2 row, §5.3 V4 baseline; listed in §4.4
+s2: applied — §4.2 paragraph after the bullets: claim narrowed to runs that import the package; select-run difference documented as an accepted cost
+s3: applied — §5.1 D11/D12 use `kayghd_absent_pkg`
+s4: applied — §4.1 step 3 (catch `Exception` and `SystemExit`; fds 1 and 2 to `/dev/null` during `find_spec`, spiked); §5.1 C25b, C25c
+s5: applied — §5.3 intro: criterion is identical counts across the three runs
+s6: applied — `2026-12-16-testmon-selection.md` §7 row 11 reworded as a hand-written-config probe, §5.3 check pending
+s7: applied — §3.4 citation `:1054-1061`
+s8: applied — §4.2 pythonpath bullet names the flat-layout top-level module case; refusal remedy `(install the project editable)` on the not-importable message (§4.1 step 3, C24, C37, D11, D12) and the README bullet (§4.3)
