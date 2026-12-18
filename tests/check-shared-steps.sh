@@ -28,13 +28,19 @@
 # included, to the step of the same name in job `rust`, where both are skipped on
 # self-hosted runners. In job `python` both come after "Set up Rust", the workspaces
 # step before the rust-cache step, and both before "Build and install".
+# coverage-gates.yml job `gate` carries both shared steps equal, key for key except `if`,
+# to python-test.yml's, and neither carries an `if`. Its steps are ordered: the workspace
+# checkout (the first step, `actions/checkout@v7`, unnamed), "Locate this workflow's
+# commit", "Check out the shared scripts", "Download the test job's reports", then
+# "Coverage gates", which is the last step.
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 uvx --from pyyaml==6.0.2 python - \
   "$REPO_DIR/.github/workflows/python-test.yml" \
   "$REPO_DIR/.github/workflows/rust-pyo3.yml" \
-  "$REPO_DIR/.github/workflows/python-lint.yml" <<'PY' || exit 1
+  "$REPO_DIR/.github/workflows/python-lint.yml" \
+  "$REPO_DIR/.github/workflows/coverage-gates.yml" <<'PY' || exit 1
 import sys
 
 import yaml
@@ -65,9 +71,19 @@ def shared_steps(job, names=SHARED, drop=("if",)):
     return found
 
 
-py_path, rust_path, lint_path = sys.argv[1:4]
-py_doc, rust_doc, lint_doc = load(py_path), load(rust_path), load(lint_path)
-for path, doc in ((py_path, py_doc), (rust_path, rust_doc), (lint_path, lint_doc)):
+py_path, rust_path, lint_path, gates_path = sys.argv[1:5]
+py_doc, rust_doc, lint_doc, gates_doc = (
+    load(py_path),
+    load(rust_path),
+    load(lint_path),
+    load(gates_path),
+)
+for path, doc in (
+    (py_path, py_doc),
+    (rust_path, rust_doc),
+    (lint_path, lint_doc),
+    (gates_path, gates_doc),
+):
     if doc is None:
         print(f"{path} is missing or not a mapping")
         sys.exit(1)
@@ -293,6 +309,47 @@ for file_name, jobs in (
                     f"{where} step {name!r} differs from python-test.yml: "
                     f"expected {common(py_new[name])!r}, got {common(step)!r}"
                 )
+
+gate_job = (gates_doc.get("jobs") or {}).get("gate")
+if gate_job is None:
+    failures.append("coverage-gates.yml has no job 'gate'")
+else:
+    gate_steps = gate_job.get("steps") or []
+    gate_copies = shared_steps(gate_job)
+    for name in SHARED:
+        if name not in gate_copies:
+            failures.append(f"coverage-gates.yml job 'gate' has no step {name!r}")
+        elif name in reference and gate_copies[name] != reference[name]:
+            failures.append(
+                f"coverage-gates.yml job 'gate' step {name!r} differs from python-test.yml: "
+                f"expected {reference[name]!r}, got {gate_copies[name]!r}"
+            )
+    for step in gate_steps:
+        if step.get("name") in SHARED and "if" in step:
+            failures.append(
+                f"coverage-gates.yml job 'gate' step {step['name']!r} must have no if, "
+                f"got {step['if']!r}"
+            )
+    DOWNLOAD_REPORTS = "Download the test job's reports"
+    GATES = "Coverage gates"
+    gate_names = step_names(gate_job)
+    chain = [SHARED[0], SHARED[1], DOWNLOAD_REPORTS, GATES]
+    missing = [n for n in chain if n not in gate_names]
+    for n in missing:
+        failures.append(f"coverage-gates.yml job 'gate' has no step {n!r}")
+    first = gate_steps[0] if gate_steps else {}
+    if first.get("uses") != "actions/checkout@v7":
+        failures.append(
+            "coverage-gates.yml job 'gate': the first step must be the workspace "
+            f"checkout 'actions/checkout@v7', got {first.get('uses')!r}"
+        )
+    if not missing:
+        idx = [gate_names.index(n) for n in chain]
+        if idx != sorted(idx) or idx[-1] != len(gate_names) - 1:
+            failures.append(
+                f"coverage-gates.yml job 'gate': steps must be ordered {chain!r}, "
+                f"with {GATES!r} last"
+            )
 
 for where, env in [("rust-pyo3.yml", rust_doc.get("env"))] + [
     (f"rust-pyo3.yml job {job_id!r}", job.get("env")) for job_id, job in rust_jobs.items()
