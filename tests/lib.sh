@@ -74,17 +74,17 @@ out_value() {
   sed -n "s/^$1=//p" "$GITHUB_OUTPUT" | tail -n 1
 }
 
-# extract_run WORKFLOW STEP_NAME DEST: writes the run body of job test's step STEP_NAME in
-# WORKFLOW to DEST; fails when no step has that name.
+# extract_run WORKFLOW STEP_NAME DEST [JOB]: writes the run body of job JOB's step
+# STEP_NAME in WORKFLOW to DEST; JOB defaults to test. Fails when no step has that name.
 extract_run() {
-  uvx --from pyyaml==6.0.2 python - "$1" "$2" "$3" <<'PY'
+  uvx --from pyyaml==6.0.2 python - "$1" "$2" "$3" "${4:-test}" <<'PY'
 import sys
 
 import yaml
 
-path, name, dest = sys.argv[1:4]
+path, name, dest, job = sys.argv[1:5]
 with open(path, encoding="utf-8") as f:
-    steps = yaml.safe_load(f)["jobs"]["test"]["steps"]
+    steps = yaml.safe_load(f)["jobs"][job]["steps"]
 for step in steps:
     if step.get("name") == name:
         with open(dest, "w", encoding="utf-8") as out:
