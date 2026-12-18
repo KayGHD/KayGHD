@@ -242,7 +242,24 @@ true` (its `test.yml:31`, `:43`).
 For `[tool.coverage.run] source` and `[tool.coverage.run] source_pkgs`, the script decides each
 entry as follows. The **workspace** is `realpath` of the directory holding the `pyproject.toml`
 argument; `derive_config` runs with cwd = that directory (§3.2). A **location** is inside the
-workspace when its `realpath` equals the workspace or starts with workspace + `/`.
+workspace when its `realpath` starts with workspace + `/`. The workspace itself is not inside:
+a package whose directory is the workspace root would be rewritten to `.` and measure the whole
+workspace, tests included, where the name matched only its own modules. A location is
+**installed** when its `realpath` is the `realpath` of a `sysconfig.get_paths()` value whose key
+ends in `lib`, or lies under one. In the running interpreter those keys are `stdlib`,
+`platstdlib`, `purelib` and `platlib`. These are exactly the paths that testmon's own Coverage
+omits (`testmon_core.py:892-897`, §3.5). The job's `.venv` sits inside the workspace, so
+without this check a non-editable install would pass as inside and be rewritten to
+`.venv/lib/python3.x/site-packages/<pkg>`, which reports zero lines on a testmon run. Spike
+(this session, `/tmp/spec27/p1.py`, a `python3 -m venv` at `/tmp/spec27/p1/ws/.venv` run with
+its own python):
+- `vpkg`, copied into the venv's `purelib`, resolves to
+  `.venv/lib/python3.15/site-packages/vpkg`: inside the workspace, and under `purelib`;
+- `epkg`, an editable-style `.pth` pointing at `src`, resolves to `src/epkg`, under no `*lib`
+  path;
+- the `*lib` keys printed were `stdlib` `/usr/lib64/python3.15`, `platstdlib`
+  `…/ws/.venv/lib64/python3.15`, `purelib` `…/ws/.venv/lib/python3.15/site-packages` and
+  `platlib` `…/ws/.venv/lib64/python3.15/site-packages`.
 
 1. **Shape.** The value must be a list (`run.source is not an array`) and each entry a string
    (`run.source: <repr> is not a string`). coverage.py rejects both anyway (§3.6 config
@@ -261,15 +278,23 @@ workspace when its `realpath` equals the workspace or starts with workspace + `/
    During the call, file descriptors 1 and 2 point at `/dev/null` (saved with `os.dup`, set
    with `os.dup2`, restored in a `finally`). The script calls `sys.stdout.flush()` and
    `sys.stderr.flush()` before it points them at `/dev/null` and again before it restores
-   them. Without the second flush, text an import buffered in `sys.stdout` (block-buffered when
-   stdout is a pipe, as under `derive_config` and `run_capture`) is written after the restore
-   and leaks. With both flushes, whatever an imported parent prints, logs or writes at the C
-   level never reaches the script's output, and the refusal stays the one line `derive_config` reads (`testmon.sh:245-249`). Spike (this session,
+   them. Without the second flush, text that an import left in a Python buffer is written after
+   the restore and leaks. Under `run_capture`, stdout is a pipe and `sys.stdout` is
+   block-buffered. Under `derive_config` (`2>&1 >/dev/null`, `testmon.sh:245-246`) stdout is
+   `/dev/null` and the captured channel is stderr, where an unterminated write stays in
+   `sys.stderr`'s line buffer. With both flushes, nothing an imported parent writes through
+   Python's `sys.stdout` or `sys.stderr`, or straight to fd 1 or 2, reaches the script's
+   output. The refusal stays the one line `derive_config` reads (`testmon.sh:245-249`). Text
+   that libc buffers itself, such as a `printf` through `ctypes`, is not covered. Under
+   `derive_config` it lands on `/dev/null`, so the refusal line is unaffected. Spike (this session,
    `/tmp/spec27/s4.py`, host `python3`): a parent that prints, writes to `sys.stderr`, writes
    to fd 2 with `os.write` and calls `logging.warning` gave no output, and a parent calling
    `sys.exit(3)` came back as `SystemExit: 3`.
 4. **Package** (`spec.submodule_search_locations` non-empty): each location, in the order
-   `find_spec` gives, must be inside the workspace. If one is not →
+   `find_spec` gives, must be inside the workspace and not installed. The installed check comes
+   first: an installed location →
+   `run.source: <entry> resolves to <realpath>, an installed copy in the job venv (install the project editable)`. Any other location
+   that is not inside the workspace, the workspace root included →
    `run.source: <entry> resolves to <realpath>, outside the workspace (install the project editable)`.
    Otherwise the entry is replaced, in place, by each location written as
    `os.path.relpath(realpath(location), workspace)`. A regular package gives one directory; a
@@ -278,7 +303,8 @@ workspace when its `realpath` equals the workspace or starts with workspace + `/
    - without `spec.has_location` (built-in, frozen): `run.source: <entry> has no source file`;
    - with a `.` in the entry (a submodule): `run.source: <entry> is a submodule, which testmon
      runs cannot measure by name`;
-   - with an `origin` outside the workspace: the step 4 outside-the-workspace refusal;
+   - with an installed `origin`, or an `origin` that is not inside the workspace: the step 4
+     refusals, checked in the same order;
    - otherwise (a top-level module in the workspace) it stays as it is, because the stem
      fallback already forwards its lines (§3.6, §3.7).
 6. **Placement.** Rewritten `source` entries keep their positions. Rewritten `source_pkgs`
@@ -287,7 +313,9 @@ workspace when its `realpath` equals the workspace or starts with workspace + `/
    when none is left. coverage.py takes the union of `source` and `source_pkgs`
    (`inorout.py:216-222`), so moving an entry from one to the other does not change which files
    it selects.
-7. **Result check.** A rewritten path that contains `$` is refused for the reason in step 1.
+7. **Result check.** A rewritten path that contains `$` is refused:
+   `run.source: <entry> resolves to <relpath>, which contains $, which coverage expands from the
+   environment`. The message names the rewritten path, because the entry itself has no `$`.
 
 Messages say `run.source_pkgs` for entries from that key. Every refusal is one `Refusal` line.
 `decide` already turns that into `die` on a record run and into a whole-suite fallback on a
@@ -427,19 +455,23 @@ New cases (`source` means `[tool.coverage.run] source`; `branch = true` in every
 | C24 | `source = ["kayghd_absent_pkg"]` | exit 1; stderr exactly `run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)`; no out file |
 | C25 | `source = ["boom.child"]`; `mk_pkg src/boom/child`; `src/boom/__init__.py` holds `raise RuntimeError("needs a GPU")` | exit 1; stderr exactly `run.source: cannot resolve boom.child: RuntimeError: needs a GPU`; one line; no `Traceback`; no out file |
 | C25b | `source = ["ex.child"]`; `mk_pkg src/ex/child`; `src/ex/__init__.py` writes `bye` to `sys.stderr` then calls `sys.exit(3)` | exit 1; stderr exactly `run.source: cannot resolve ex.child: SystemExit: 3`; no out file |
-| C25c | `source = ["noisy.child", "kayghd_absent_pkg"]`; `mk_pkg src/noisy/child`; `src/noisy/__init__.py` runs `print("out noise")`, `sys.stderr.write("err noise\n")`, `os.write(2, b"fd2 noise\n")`, `logging.warning("log noise")` | exit 1; stdout+stderr exactly `run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)` (no noise line; stdout is a pipe under `run_capture`, so a missing flush before the restore leaks `out noise` and fails the case) |
+| C25c | `source = ["noisy.child", "kayghd_absent_pkg"]`; `mk_pkg src/noisy/child`; `src/noisy/__init__.py` runs `print("out noise")`, `sys.stderr.write("err noise\n")`, `os.write(2, b"fd2 noise\n")`, `logging.warning("log noise")`, `sys.stderr.write("partial err")` (no newline) | exit 1; stdout+stderr exactly `run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)` (no noise line). Without the stdout flush before the restore, `out noise` leaks (stdout is a pipe under `run_capture`). Without the stderr flush, `partial err` is glued to the front of the refusal. Either way the case fails |
 | C26 | dotted package: `source = ["rp.sub"]`; `mk_pkg src/rp src/rp/sub` | exit 0; `run.source` = `["src/rp/sub"]`; no `src/rp/__pycache__` afterwards |
 | C27 | namespace package: `source = ["ns"]`; `src/ns/a.py` and `lib2/ns/b.py` (no `__init__.py`); `PYTHONPATH=$S:$SANDBOX/ws/lib2` | exit 0; `run.source` = `["src/ns", "lib2/ns"]` |
 | C28 | top-level module: `source = ["single"]`; `src/single.py` | exit 0; `run.source` = `["single"]` |
 | C29 | submodule: `source = ["rp.mod"]`; `mk_pkg src/rp`; `src/rp/mod.py` | exit 1; stderr exactly `run.source: rp.mod is a submodule, which testmon runs cannot measure by name` |
 | C30 | outside the workspace: `source = ["extpkg"]`; package at `$SANDBOX/outside/extpkg/__init__.py`; `PYTHONPATH=$SANDBOX/outside` | exit 1; stderr starts with `run.source: extpkg resolves to ` and ends with `, outside the workspace (install the project editable)`; contains `/outside/extpkg` |
-| C31 | `source_pkgs = ["pkg"]`, `source = ["scripts/w"]`; `mk_pkg src/pkg`; `mkdir -p scripts/w` | exit 0; `run` = `{"source": ["scripts/w", "src/pkg"], "branch": false}` (no `source_pkgs` key) |
+| C31 | `source_pkgs = ["pkg"]`, `source = ["scripts/w"]`, `source_dirs = ["lib"]`, `include = ["src/*"]`; `mk_pkg src/pkg`; `mkdir -p scripts/w lib` | exit 0; `run` = `{"source": ["scripts/w", "src/pkg"], "source_dirs": ["lib"], "include": ["src/*"], "branch": false}` (no `source_pkgs` key; `source_dirs` and `include` unchanged) |
 | C32 | `source_pkgs = ["pkg", "single"]`, no `source`; `mk_pkg src/pkg`; `src/single.py` | exit 0; `run` = `{"source_pkgs": ["single"], "source": ["src/pkg"], "branch": false}` |
 | C33 | workspace reached through a symlink: `mk_pkg src/pkg`; `ln -s "$SANDBOX/ws" "$SANDBOX/wslink"`; `cd "$SANDBOX/wslink"`; `PYTHONPATH=$SANDBOX/wslink/src`; `source = ["pkg"]` | exit 0; `run.source` = `["src/pkg"]` |
 | C34 | `source = [1]`; then, separately, `source = "pkg"` | exit 1, stderr `run.source: 1 is not a string`; exit 1, stderr `run.source is not an array` |
 | C35 | `source = ["$SRC/pkg"]` (literal `$` in TOML) | exit 1; stderr exactly `run.source: $SRC/pkg contains $, which coverage expands from the environment` |
 | C36 | built-in: `source = ["sys"]`, no `PYTHONPATH` | exit 1; stderr exactly `run.source: sys has no source file` |
 | C37 | `source_pkgs = ["kayghd_absent_pkg"]` | exit 1; stderr exactly `run.source_pkgs: kayghd_absent_pkg is not importable from the job venv (install the project editable)` |
+| C38 | `source = ["pkg"]`; `mk_pkg 'd$x/pkg'`; `PYTHONPATH=$SANDBOX/ws/d$x` (literal `$`) | exit 1; stderr exactly `run.source: pkg resolves to d$x/pkg, which contains $, which coverage expands from the environment`; no out file |
+| C43 | flat-layout module, project not installed: `source = ["mod"]`; `mod.py` at the workspace root; no `PYTHONPATH` | exit 1; stderr exactly `run.source: mod is not importable from the job venv (install the project editable)`. An implementation that put the cwd on `sys.path` fails here |
+| C44 | installed copy in a workspace venv: `python3 -m venv .venv` in the workspace; `mk_pkg "$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/vpkg"`; `mk_pkg src/epkg`; a `.pth` in that `purelib` holding `$SANDBOX/ws/src`; the script run with `.venv/bin/python`, no `PYTHONPATH`. (a) `source = ["epkg"]`; (b) `source = ["vpkg"]` | (a) exit 0, `run.source` = `["src/epkg"]`: an editable-style install still rewrites. (b) exit 1; stderr starts with `run.source: vpkg resolves to `, ends with `, an installed copy in the job venv (install the project editable)` and contains `/.venv/lib/`. Without the installed check, (b) exits 0 with `.venv/lib/python3.x/site-packages/vpkg` |
+| C45 | package at the workspace root: `touch __init__.py` in the workspace; `PYTHONPATH=$SANDBOX`; `source = ["ws"]` | exit 1; stderr starts with `run.source: ws resolves to `, ends with `, outside the workspace (install the project editable)` and contains `/ws`; not rewritten to `.` |
 
 Decide cases, through `derive_config`, the stub venv and the host `python3`:
 
@@ -540,7 +572,7 @@ Any difference: stop, keep `$W`, and debug before merge. Delete `$W` afterwards.
 | 4 | Namespace package with several locations | Rewritten to every portion inside the workspace. The never-imported-file difference is documented (§4.2, C27). |
 | 5 | Single-module source | A top-level module is left as is, since it is forwarded (§3.7, C28). A submodule is refused (C29). A built-in is refused (C36). |
 | 6 | Package resolving outside the workspace | Refused, because testmon omits `site-packages`, so an absolute path would not fix the count (§3.5, §3.7, C30). |
-| 7 | Importable only through pytest's `pythonpath` or rootdir insertion | Refused as not importable. A flat-layout *package* is a directory already (C23). A flat-layout top-level module of an uninstalled project is refused, with the remedy to install it editable (§4.2, C24). |
+| 7 | Importable only through pytest's `pythonpath` or rootdir insertion | Refused as not importable. A flat-layout *package* is a directory already (C23). A flat-layout top-level module of an uninstalled project is refused, with the remedy to install it editable (§4.2, C43). |
 | 8 | `source_pkgs` / `source_dirs` | `source_pkgs` is the same bug (§3.7) and gets the same rewrite, into `source` (§4.1 step 6, C31, C32, C37). `source_dirs` and `include` are matched by path and left alone (§4.1). |
 | 9 | `include_namespace_packages` unchanged? | Yes for regular packages: same directory walk and flag (§3.6). Toy (§3.7) and the real-suite never-executed list (§5.3 check 4). |
 | 10 | Effect on current callers | None on `@v2` (no testmon). marginalia's SHA pin is unaffected until it bumps, and its source resolves (§3.8). |
@@ -549,7 +581,7 @@ Any difference: stop, keep `$W`, and debug before merge. Delete `$W` afterwards.
 
 | Phase | Work | Size |
 |---|---|---|
-| 1 | `tests/test_testmon.sh`: helpers, changed C1–C4, C6, `decide_ws`; new C22–C37 with C25b and C25c, D10–D12 (red) | 0.25 d |
+| 1 | `tests/test_testmon.sh`: helpers, changed C1–C4, C6, `decide_ws`; new C22–C37 with C25b and C25c, C38, C43–C45, D10–D12 (red; the plan adds C39–C42) | 0.25 d |
 | 2 | `line-coverage-config.py` `source_entries` and the docstring (§4.3); to green | 0.25 d |
 | 3 | `testmon.sh` header comment, README bullet (§4.3); `bash tests/run.sh`, ruff, black (§5.2) | 0.1 d |
 | 4 | Real-suite check on msi (§5.3) | 0.4 d |
@@ -566,3 +598,11 @@ s7: applied — §3.4 citation `:1054-1061`
 s8: applied — §4.2 pythonpath bullet names the flat-layout top-level module case; refusal remedy `(install the project editable)` on the not-importable message (§4.1 step 3, C24, C37, D11, D12) and the README bullet (§4.3)
 r2-N1: applied — §4.1 step 3: flush `sys.stdout` and `sys.stderr` before the redirect and before the restore; C25c states why it fails without the flush
 r2-row7: applied — §7 row 7 narrowed to flat-layout packages; the top-level module case is refused (§4.2)
+plan-r1-p1: applied — §4.1 definitions (the installed check against the `sysconfig` `*lib` paths, spiked) and steps 4 and 5; §5.1 C44
+plan-r1-p2: applied — §5.1 C25c gains an unterminated `sys.stderr.write("partial err")`
+plan-r1-p3: applied — §4.1 step 3: stdout is a pipe under `run_capture`; under `derive_config` the captured channel is stderr
+plan-r1-p4: applied — §4.1 step 3: claim narrowed to writes through `sys.stdout`/`sys.stderr` and fds 1 and 2; libc-buffered output named as not covered (`/dev/null` under `derive_config`)
+plan-r1-p5: applied — §5.1 C43; §7 row 7 cites it
+plan-r1-p6: applied — §4.1 step 7 message names the rewritten path; §5.1 C38 asserts it exactly
+plan-r1-p7: applied — §5.1 C31 input carries `source_dirs` and `include`, asserted unchanged
+plan-r1-p8: applied — §4.1 definitions: inside means under workspace + `/`, the root is refused; §5.1 C45
