@@ -11,3 +11,6 @@ paths:
   '**/python-lint.yml':
     ignore:
       - 'property "workflow_(sha|repository)" is not defined in object type'
+  '**/coverage-gates.yml':
+    ignore:
+      - 'property "workflow_(sha|repository)" is not defined in object type'

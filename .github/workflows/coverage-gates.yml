@@ -1,0 +1,146 @@
+name: Coverage Gates (shared)
+
+# Reusable coverage-gate workflow. Pin callers to a commit SHA that contains this
+# file (no existing tag does), not @main.
+#
+# Contract: the caller runs python-test.yml in an earlier job of the same workflow
+# run, which uploads the `reports` artifact this job reads, and the repo's
+# pyproject.toml holds [tool.coverage.report] fail_under. The gate fails when
+# coverage of a pull request's changed lines is below diff-threshold, or, unless
+# testmon-line-coverage is 'true', when the total is below fail_under or more than
+# ratchet-slack above it.
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: >
+          JSON runner label list. The default is a GitHub-hosted runner; pass a
+          self-hosted runner's labels to run there, e.g. '["self-hosted"]'.
+        required: false
+        type: string
+        default: '["ubuntu-latest"]'
+      python-version:
+        description: >
+          The interpreter coverage_gate.py runs on; 3.11 or later (the script
+          imports tomllib).
+        required: false
+        type: string
+        default: '3.12'
+      testmon-line-coverage:
+        description: >
+          A testmon caller passes python-test.yml's testmon-line-coverage output;
+          any other caller passes 'false'. 'true' skips the floor ratchet (a
+          line-only report); 'false' or empty runs it. Any other value fails the
+          job before the gate runs.
+        required: true
+        type: string
+      source-roots:
+        description: >
+          Newline-separated measured package directories, relative to the
+          repository root. Each non-blank line, trimmed, becomes one
+          --source-root. Empty passes none.
+        required: false
+        type: string
+        default: ''
+      diff-threshold:
+        description: 'Minimum coverage, in percent, of the lines a pull request changes'
+        required: false
+        type: number
+        default: 90
+      ratchet-slack:
+        description: 'Points the total may rise above the floor before the floor must be raised'
+        required: false
+        type: number
+        default: 0.5
+      timeout-minutes:
+        description: 'Job timeout'
+        required: false
+        type: number
+        default: 15
+
+jobs:
+  gate:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    env:
+      # Pin the interpreter: on a self-hosted runner the managed-Python store is
+      # shared by every job of the runner's user.
+      UV_PYTHON: ${{ inputs.python-version }}
+      UV_PYTHON_PREFERENCE: only-managed
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # HEAD^1...HEAD on a pull request's merge commit needs both parents: depth 2.
+          fetch-depth: 2
+
+      # These two steps are python-test.yml's "Locate this workflow's commit" and
+      # "Check out the shared scripts", without their `if`: the gate cannot run
+      # without coverage_gate.py, which must come from the same commit as this
+      # workflow, whatever ref the caller pinned.
+      - name: Locate this workflow's commit
+        env:
+          WF_REPO: ${{ job.workflow_repository }}
+          WF_SHA: ${{ job.workflow_sha }}
+        run: |
+          if [[ -z "$WF_REPO" || ! "$WF_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::job.workflow_repository='$WF_REPO' job.workflow_sha='$WF_SHA': this workflow needs a runner that provides both"
+            exit 1
+          fi
+          echo "shared scripts: $WF_REPO@$WF_SHA"
+
+      - name: Check out the shared scripts
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .kayghd-ci
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      # Outside the workspace, so a tracked coverage.json cannot collide with it. When
+      # the test job uploaded no reports, the gate reports the missing coverage.json.
+      - name: Download the test job's reports
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: reports
+          path: ${{ runner.temp }}/kayghd-reports
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      # Exit status is coverage_gate.py's: 0 pass, 1 a gate failed, 2 an input could
+      # not be read. The step itself also exits 1, before the script runs, when
+      # testmon-line-coverage is not 'true', 'false' or empty.
+      - name: Coverage gates
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          LINE_ONLY: ${{ inputs.testmon-line-coverage }}
+          SOURCE_ROOTS: ${{ inputs.source-roots }}
+          DIFF_THRESHOLD: ${{ inputs.diff-threshold }}
+          RATCHET_SLACK: ${{ inputs.ratchet-slack }}
+          REPORTS: ${{ runner.temp }}/kayghd-reports
+        run: |
+          if [[ "$LINE_ONLY" != true && "$LINE_ONLY" != false && -n "$LINE_ONLY" ]]; then
+            echo "::error::testmon-line-coverage is '$LINE_ONLY': pass python-test.yml's testmon-line-coverage output ('true', 'false' or empty)"
+            exit 1
+          fi
+          args=(--coverage-json "$REPORTS/coverage.json" --pyproject pyproject.toml
+            --summary "$GITHUB_STEP_SUMMARY" --diff-threshold "$DIFF_THRESHOLD"
+            --ratchet-slack "$RATCHET_SLACK")
+          # read with the default IFS trims each line's leading and trailing whitespace
+          while read -r root; do
+            if [[ -n "$root" ]]; then
+              args+=("--source-root=$root")
+            fi
+          done <<<"$SOURCE_ROOTS"
+          if [[ "$LINE_ONLY" == true ]]; then
+            args+=(--no-ratchet)
+          fi
+          if [[ "$EVENT_NAME" == pull_request ]]; then
+            args+=(--base HEAD^1)
+          fi
+          uv run --no-project python .kayghd-ci/.github/scripts/coverage_gate.py "${args[@]}"
