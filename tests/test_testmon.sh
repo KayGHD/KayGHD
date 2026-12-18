@@ -1392,14 +1392,28 @@ run_lcc "PYTHONPATH=$S"
 assert_refusal C25e "run.source: cannot resolve se.child: RuntimeError: needs a GPU"
 teardown_sandbox
 
-# C25f a parent package that closes sys.stdout gives a one-line refusal
+# C25f a parent package that closes sys.stdout does not silence the script
 setup_sandbox
 S=$SANDBOX/ws/src
-printf '[tool.coverage.run]\nsource = ["sc.child"]\nbranch = true\n' >pyproject.toml
+printf '[tool.coverage.run]\nsource = ["sc.child", "kayghd_absent_pkg"]\nbranch = true\n' \
+  >pyproject.toml
 mk_pkg src/sc/child
-printf 'import sys; sys.stdout.close()\n' >src/sc/__init__.py
+printf 'import sys; print("out noise"); sys.stdout.close()\n' >src/sc/__init__.py
 run_lcc "PYTHONPATH=$S"
-assert_refusal C25f "run.source: cannot resolve sc.child: ValueError: I/O operation on closed file."
+assert_refusal C25f \
+  "run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)"
+teardown_sandbox
+
+# C25g a parent package that closes sys.stderr does not silence the script
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource = ["sg.child", "kayghd_absent_pkg"]\nbranch = true\n' \
+  >pyproject.toml
+mk_pkg src/sg/child
+printf 'import sys; sys.stderr.write("partial err"); sys.stderr.close()\n' >src/sg/__init__.py
+run_lcc "PYTHONPATH=$S"
+assert_refusal C25g \
+  "run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)"
 teardown_sandbox
 
 # C26 a dotted package is named by its directory, and its parent's import writes no bytecode

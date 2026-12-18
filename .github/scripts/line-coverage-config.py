@@ -27,6 +27,7 @@ import sys
 import sysconfig
 import tomllib
 from pathlib import Path
+from typing import TextIO
 
 USAGE = "usage: line-coverage-config.py <pyproject.toml> <out.toml>"
 EDITABLE = "(install the project editable)"
@@ -137,20 +138,37 @@ def checked_location(entry: str, key: str, location: str, workspace: str) -> str
     return real
 
 
+def reinstate(name: str, fd: int, stream: TextIO) -> None:
+    """Flush stream and put it back as `sys.<name>`.
+
+    A stream that was closed has nothing left to flush and is replaced by a new line-buffered
+    writer on fd, so later output still reaches that descriptor.
+    """
+    try:
+        if not stream.closed:
+            stream.flush()
+    finally:
+        if stream.closed:
+            stream = open(
+                fd, "w", encoding=stream.encoding, errors=stream.errors, buffering=1, closefd=False
+            )
+        setattr(sys, name, stream)
+
+
 def find_spec_quietly(name: str) -> importlib.machinery.ModuleSpec | None:
     """`importlib.util.find_spec(name)` with file descriptors 1 and 2 on /dev/null.
 
     Whatever the imported parents of name write through `sys.stdout`, `sys.stderr` or straight
     to those descriptors is discarded: the stream objects in place on entry are flushed before
     the redirect and again before the descriptors are restored. On every exit, the descriptors
-    and the `sys.stdout` and `sys.stderr` objects are put back as they were on entry, even when
-    a parent replaced or closed a stream. Exceptions, a failing flush among them, propagate
-    after the restore.
+    are restored and `sys.stdout` and `sys.stderr` are the objects in place on entry, or a new
+    writer on the same descriptor where a parent closed one. Exceptions, a failing flush among
+    them, propagate after the restore.
     """
     streams = (sys.stdout, sys.stderr)
     for stream in streams:
         stream.flush()
-    # Callbacks run last-registered first: flush, put the stream objects back, restore the
+    # Callbacks run last-registered first: flush and put back stdout, then stderr, restore the
     # descriptors, close the copies. Each runs even when an earlier one raises.
     with contextlib.ExitStack() as restore:
         for fd in (1, 2):
@@ -159,10 +177,8 @@ def find_spec_quietly(name: str) -> importlib.machinery.ModuleSpec | None:
             restore.callback(os.dup2, copy, fd)
         devnull = os.open(os.devnull, os.O_WRONLY)
         restore.callback(os.close, devnull)
-        restore.callback(setattr, sys, "stderr", streams[1])
-        restore.callback(setattr, sys, "stdout", streams[0])
-        for stream in reversed(streams):
-            restore.callback(stream.flush)
+        restore.callback(reinstate, "stderr", 2, streams[1])
+        restore.callback(reinstate, "stdout", 1, streams[0])
         os.dup2(devnull, 1)
         os.dup2(devnull, 2)
         return importlib.util.find_spec(name)
