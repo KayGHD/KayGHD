@@ -157,7 +157,7 @@ Caller contract:
 - `pytest-testmon` is in the locked `dev` extra; the job fails when it cannot be imported from the job venv.
 - The caller workflow has a weekly `schedule:` and a `workflow_dispatch:` trigger, so a record exists.
 - The calling job's `cache-mode` is not below `write`.
-- The caller's `coverage-gates` job skips its ratchet and runs the diff-only check when `testmon-line-coverage == 'true'` (record and selected runs).
+- Pass `testmon-line-coverage` to `coverage-gates.yml`: when it is `'true'` (record and selected runs), the gate skips its ratchet and keeps diff coverage.
 - Testmon runs measure line coverage only, because pytest-testmon refuses branch coverage, and do not enforce the floor; every other run keeps branch coverage and the floor.
 - With `coverage` on, each package named in `[tool.coverage.run] source` or `source_pkgs` must import from the job venv to a directory inside the repository, as the editable install of `uv sync` gives. Testmon runs name it by that directory, because pytest-testmon drops the lines of a source named by package. A package that does not resolve that way turns selection off and fails a record run, and so does a dotted submodule. This includes a top-level module at the repository root of a project that is not installed.
 - When `testmon-always-run` is set, `pytest-args` holds options only: a test path in it would widen the second pass to that path, so its tests could run twice (not refused, as `-k` with selection is not). Always-run files must match `test_*.py` or `*_test.py`. The second pass takes the caller's `pytest-args` whole, `-m`, `-k` and `-n` included, and the always-run paths follow it, so `pytest-args` must not end with an option that takes an optional value, such as `--cov`: that option would take the first path.
@@ -174,3 +174,55 @@ Force-full rules: the whole suite runs when the pull request changes a path matc
 A `-k` expression or a `file.py::test` node id in `pytest-args` combines with the selection by intersection: only a test that both is affected and matches runs.
 
 Self-hosted runners reach the record through GitHub's cache service, as GitHub-hosted runners do.
+
+## Coverage gates: coverage-gates.yml
+
+Reusable workflow that gates a pull request's coverage. It runs one job, `gate`, which reads the `reports` artifact (`coverage.json`) uploaded by a `python-test.yml` job of the same workflow run, and runs the shared `coverage_gate.py` from the same commit as the workflow. It fails when:
+
+- the coverage of the lines the pull request changes is below `diff-threshold` (pull requests only), or
+- unless `testmon-line-coverage` is `'true'`, the total is below `fail_under` in `[tool.coverage.report]` of the caller's `pyproject.toml`, or more than `ratchet-slack` points above it (the floor must then be raised).
+
+Contract: the caller runs `python-test.yml` with `coverage` on in an earlier job of the same workflow run, and its `pyproject.toml` holds `[tool.coverage.report] fail_under`. The caller's `contents: read` permission is enough; the workflow has no secrets and no outputs.
+
+| Input | Type, default | Meaning |
+|---|---|---|
+| `runs-on` | string, `'["ubuntu-latest"]'` | JSON runner label list. |
+| `python-version` | string, `'3.12'` | The interpreter the script runs on; 3.11 or later, because the script imports `tomllib`. |
+| `testmon-line-coverage` | string, **required** | A testmon caller passes `python-test.yml`'s `testmon-line-coverage` output; any other caller passes `'false'`. `'true'` skips the floor ratchet; `'false'` or empty runs it. Any other value (`True`, ` true`) fails the step before the script runs. |
+| `source-roots` | string, `''` | Newline-separated measured package directories, relative to the repository root. Each non-blank line, trimmed, becomes one `--source-root`. Empty passes none. |
+| `diff-threshold` | number, `90` | Minimum coverage, in percent, of the lines a pull request changes. |
+| `ratchet-slack` | number, `0.5` | Points the total may rise above the floor before the floor must be raised. |
+| `timeout-minutes` | number, `15` | Job timeout. |
+
+Check name: a caller job with id `coverage-gates` calling this workflow reports the check as `coverage-gates / gate`. Required-check lists and branch-protection rules name that string.
+
+Exit codes of the script, and so of the `Coverage gates` step: `0` pass, `1` a gate failed, `2` an input could not be read (a missing `coverage.json` because the test job uploaded no `reports`, an unreadable `pyproject.toml`, a missing `fail_under` on a run that ratchets).
+
+`--no-ratchet` on testmon runs: when `testmon-line-coverage` is `'true'` (record and selected runs), the report is line-only, so the step passes `--no-ratchet`. The script then neither reads `fail_under` nor checks the floor, the summary shows the floor as `not checked`, and diff coverage still runs. A `pyproject.toml` that cannot be read as TOML is still an input error. Every other run keeps the floor check.
+
+Caller job:
+
+```yaml
+  coverage-gates:
+    needs: test
+    if: ${{ !cancelled() && needs.test.result != 'skipped' }}
+    uses: KayGHD/KayGHD/.github/workflows/coverage-gates.yml@<sha>
+    with:
+      runs-on: '["self-hosted","remote-gpu"]'
+      # a testmon caller; every other caller passes 'false' (rules below)
+      testmon-line-coverage: ${{ needs.test.outputs.testmon-line-coverage }}
+      source-roots: |
+        src/<package>
+```
+
+Rules for the caller:
+
+- **Pin a SHA** of a commit that has `coverage-gates.yml`; a tag that predates the file does not resolve it.
+- **`testmon-line-coverage`.** A caller without testmon passes `'false'` literally; that works on any `python-test.yml` pin. A caller with testmon passes `${{ needs.test.outputs.testmon-line-coverage }}` and pins `python-test.yml` at `b7a642e` or later: before it, a testmon run's line report drops most executed lines, so diff coverage would be gated on a broken report.
+- **Keep the `if`** (`!cancelled() && needs.test.result != 'skipped'`), so the gate still reports when the suite failed and does not run when `test` never did. Do not add a `testmon-line-coverage != 'true'` clause: the gate keeps diff coverage on testmon runs.
+- **`source-roots`** carries the caller's measured package directories, one per line. A caller with none passes none.
+- **Leave `diff-threshold` and `ratchet-slack` at their defaults** unless the repository's policy differs.
+- **Rename the required check** from `coverage-gates` to `coverage-gates / gate` in every required-check list and branch-protection rule.
+- `runs-on` is the caller's: pass the labels of the runner the job should use.
+
+Callers of `python-test.yml`, `python-lint.yml` and `rust-pyo3.yml` that do not call `coverage-gates.yml` see no change.
