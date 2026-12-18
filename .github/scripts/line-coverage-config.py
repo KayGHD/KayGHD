@@ -20,10 +20,11 @@ pyproject.toml (a .coveragerc, .coveragerc.toml, or a `coverage:` section in set
 tox.ini, looked up beside pyproject.toml), when a value has a type it cannot write, and when
 `run.source` or `run.source_pkgs` is not an array, or an entry is not a string, contains `$`,
 cannot be resolved (a parent package that raises or exits during resolution gives `cannot
-resolve`), is not importable, resolves to an installed copy in the interpreter's library
+resolve`), is not importable (an entry containing `/` that is not a directory is neither a
+directory nor an importable name), resolves to an installed copy in the interpreter's library
 paths or outside the directory of <pyproject.toml> or to its root, resolves to a path
-containing `$`, has no source file, or is a submodule, and when the written text does not parse back to the table it was
-derived from.
+containing `$`, has no source file, or is a submodule, and when the written text does not
+parse back to the table it was derived from.
 
 Requires Python 3.11 or later (tomllib).
 """
@@ -145,7 +146,7 @@ def checked_location(entry: str, key: str, location: str, workspace: str) -> str
         raise Refusal(
             f"{key}: {entry} resolves to {real}, an installed copy in the job venv {EDITABLE}"
         )
-    if not real.startswith(workspace + "/"):
+    if not (under(real, workspace) and real != workspace):
         raise Refusal(f"{key}: {entry} resolves to {real}, outside the workspace {EDITABLE}")
     return real
 
@@ -200,9 +201,11 @@ def resolve(entry: str, key: str, workspace: str) -> list[str] | None:
     """The workspace-relative directories that stand for package entry, in import order.
 
     None for a top-level module inside the workspace, which stays named as it is. Refuses a
-    name the running interpreter cannot import, one without a source file, a dotted module,
-    and any package or module location that is installed or not inside the workspace. A
-    parent package that raises, or exits, while it is imported gives a `cannot resolve` refusal.
+    name the running interpreter cannot import (an entry containing / that is not a directory
+    under workspace as neither a directory nor an importable name), one without a source file,
+    a dotted module, any package or module location that is installed or not inside the
+    workspace, and a package directory whose path contains $. A parent package that raises, or
+    exits, while it is imported gives a `cannot resolve` refusal.
     """
     try:
         spec = find_spec_quietly(entry)
@@ -210,6 +213,8 @@ def resolve(entry: str, key: str, workspace: str) -> list[str] | None:
         message = " ".join(str(exc).split())
         raise Refusal(f"{key}: cannot resolve {entry}: {type(exc).__name__}: {message}") from exc
     if spec is None:
+        if "/" in entry and not os.path.isdir(os.path.join(workspace, entry)):
+            raise Refusal(f"{key}: {entry} is neither a directory nor an importable name")
         raise Refusal(f"{key}: {entry} is not importable from the job venv {EDITABLE}")
     locations = list(spec.submodule_search_locations or [])
     if locations:

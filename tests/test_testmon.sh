@@ -446,9 +446,11 @@ decide_ws() {
   "$@"
 }
 
-# assert_derived ID: the derived config parses to the pyproject's table with branch off.
+# assert_derived ID [JSON]: the derived config parses to JSON, by default the pyproject's table
+# with branch off.
 assert_derived() {
-  assert_eq '{"tool": {"coverage": {"run": {"source": ["pkg"], "branch": false}}}}' \
+  local pkg_doc='{"tool": {"coverage": {"run": {"source": ["pkg"], "branch": false}}}}'
+  assert_eq "${2:-$pkg_doc}" \
     "$(python3 -c 'import json,sys,tomllib; print(json.dumps(tomllib.load(open(sys.argv[1],"rb"))))' \
       "$RUNNER_TEMP/kayghd-testmon/coverage.toml")" "$1 derived config"
 }
@@ -668,9 +670,7 @@ mkdir -p src/pkg && : >src/pkg/__init__.py
 run_decide MODE=record "PYTHONPATH=$SANDBOX/ws/src"
 assert_decision D10 false full true "--testmon-noselect $(cfg_args)" \
   "testmon: recording run, whole suite; $LC_NOTE"
-assert_eq '{"tool": {"coverage": {"run": {"source": ["src/pkg"], "branch": false}}}}' \
-  "$(python3 -c 'import json,sys,tomllib; print(json.dumps(tomllib.load(open(sys.argv[1],"rb"))))' \
-    "$RUNNER_TEMP/kayghd-testmon/coverage.toml")" "D10 derived config"
+assert_derived D10 '{"tool": {"coverage": {"run": {"source": ["src/pkg"], "branch": false}}}}'
 teardown_sandbox
 
 # D11 a record run whose package source does not resolve fails loud
@@ -1232,21 +1232,19 @@ teardown_sandbox
 
 # C34 a non-string entry, and a source that is not an array
 setup_sandbox
-S=$SANDBOX/ws/src
 printf '[tool.coverage.run]\nsource = [1]\nbranch = true\n' >pyproject.toml
-run_lcc "PYTHONPATH=$S"
+run_lcc
 assert_refusal "C34 entry" "run.source: 1 is not a string"
 printf '[tool.coverage.run]\nsource = "pkg"\nbranch = true\n' >pyproject.toml
-run_lcc "PYTHONPATH=$S"
+run_lcc
 assert_refusal "C34 array" "run.source is not an array"
 teardown_sandbox
 
 # C35 an entry with $ is refused before it is resolved
 setup_sandbox
-S=$SANDBOX/ws/src
 # shellcheck disable=SC2016  # a literal $ is the input under test
 printf '[tool.coverage.run]\nsource = ["$SRC/pkg"]\nbranch = true\n' >pyproject.toml
-run_lcc "PYTHONPATH=$S"
+run_lcc
 # shellcheck disable=SC2016  # a literal $ is the input under test
 assert_refusal C35 'run.source: $SRC/pkg contains $, which coverage expands from the environment'
 teardown_sandbox
@@ -1289,9 +1287,8 @@ teardown_sandbox
 
 # C41 an empty source stays empty
 setup_sandbox
-S=$SANDBOX/ws/src
 printf '[tool.coverage.run]\nsource = []\nbranch = true\n' >pyproject.toml
-run_lcc "PYTHONPATH=$S"
+run_lcc
 assert_eq 0 "$RC" "C41 exit"
 assert_roundtrip C41
 teardown_sandbox
@@ -1475,6 +1472,21 @@ run_lcc "PYTHONPATH=$S"
 assert_eq 0 "$RC" "C46 exit"
 assert_out C46 '{"tool": {"coverage": {"run": {"source": ["src/rp/sub"], "branch": false}}}}'
 [[ ! -e src/rp/__pycache__ ]] || fail "C46 src/rp/__pycache__ written"
+teardown_sandbox
+
+# C47 a top-level module outside the workspace is refused
+setup_sandbox
+printf '[tool.coverage.run]\nsource = ["extmod"]\nbranch = true\n' >pyproject.toml
+mkdir -p "$SANDBOX/outside" && : >"$SANDBOX/outside/extmod.py"
+run_lcc "PYTHONPATH=$SANDBOX/outside"
+assert_outside_refusal C47 extmod "outside the workspace" /outside/extmod.py
+teardown_sandbox
+
+# C48 a path entry that is not a directory is refused as neither a directory nor a name
+setup_sandbox
+printf '[tool.coverage.run]\nsource = ["src/gone"]\nbranch = true\n' >pyproject.toml
+run_lcc
+assert_refusal C48 "run.source: src/gone is neither a directory nor an importable name"
 teardown_sandbox
 
 finish
