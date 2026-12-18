@@ -1,14 +1,14 @@
 ---
 Spec: docs/specs/2026-12-17-testmon-coverage-source.md
 Status: Draft for review
-Effort: about 1 day (Tasks 1-3 0.6 d; Task 5 0.4 d); Task 4 is the orchestrator's and excluded
+Effort: about 1 day (Tasks 1-3 0.65 d; Task 5 0.4 d); Task 4 is the orchestrator's and excluded
 Dependencies: #21 and #24 merged (`a8bf8ad`, `73f430c`, this branch's base). Task 5 needs a marginalia checkout on msi (spec §5.3).
-Last revised: 2026-12-17
+Last revised: 2026-12-17 (plan review r1: p1-p9 applied)
 Skeleton:
-  - "Task 1: line-coverage-config.py rewrites run.source package names to workspace directories; test helpers, C1-C4/C6 changes, C22-C24, C27-C30, C33-C36, C38-C41, D10-D12"
+  - "Task 1: line-coverage-config.py rewrites run.source package names to workspace directories; test helpers, C1-C4/C6 changes, C22-C24, C27-C30, C33-C36, C38-C41, C43-C45, D10-D12"
   - "Task 2: dotted names and import side effects: exceptions, SystemExit, fds 1/2 silenced with flushes, no bytecode; C25, C25b, C25c, C26"
   - "Task 3: run.source_pkgs moves into run.source; docstring, testmon.sh header, README bullet; C31, C32, C37, C42; ruff, black"
-  - "Task 4 (orchestrator): local gates, open the PR, then review it"
+  - "Task 4 (orchestrator): local gates, then the orchestrator's own close-out pipeline"
   - "Task 5 (orchestrator runs): spec §5.3 marginalia real-suite check on msi"
 ---
 
@@ -22,7 +22,7 @@ Skeleton:
 
 **Tech Stack:** Python 3.11+ stdlib (`importlib.util`, `os`, `tomllib`), bash 5, `uvx ruff`, `uvx black -l 100`, actionlint-py 1.7.12.25.
 
-**Spec:** `docs/specs/2026-12-17-testmon-coverage-source.md` at `eae57da` (review rounds 1 and 2 applied). Its §4.4 corrections to `docs/specs/2026-12-16-testmon-selection.md` are already committed; no task here.
+**Spec:** `docs/specs/2026-12-17-testmon-coverage-source.md` at `5936b36` (spec review rounds 1 and 2 and the spec side of plan review r1 applied). Plan-review rulings: `~/.local/state/kayghd-orchestration/KayGHD/27/design-rulings.md` ("plan review round 1"). Its §4.4 corrections to `docs/specs/2026-12-16-testmon-selection.md` are already committed; no task here.
 
 ## Global Constraints
 
@@ -31,9 +31,11 @@ Skeleton:
   - `<key>: <entry> contains $, which coverage expands from the environment`
   - `<key>: cannot resolve <entry>: <ExceptionType>: <message on one line>` (one line via `' '.join(str(exc).split())`)
   - `<key>: <entry> is not importable from the job venv (install the project editable)`
+  - `<key>: <entry> resolves to <realpath>, an installed copy in the job venv (install the project editable)`
   - `<key>: <entry> resolves to <realpath>, outside the workspace (install the project editable)`
+  - `<key>: <entry> resolves to <relpath>, which contains $, which coverage expands from the environment`
   - `<key>: <entry> has no source file`; `<key>: <entry> is a submodule, which testmon runs cannot measure by name`
-- Workspace = `os.path.realpath(pyproject.parent)`; inside = `realpath == workspace` or `realpath.startswith(workspace + "/")`; a rewritten entry is `os.path.relpath(os.path.realpath(location), workspace)`.
+- Workspace = `os.path.realpath(pyproject.parent)`; inside = `realpath.startswith(workspace + "/")` (the workspace root itself is not inside); installed = `realpath` equals or lies under the `realpath` of a `sysconfig.get_paths()` value whose key ends in `lib`, checked before inside; a rewritten entry is `os.path.relpath(os.path.realpath(location), workspace)`.
 - The directory test is `os.path.isdir(os.path.join(workspace, entry))`, for `source` only, never `source_pkgs`.
 - Resolution is `importlib.util.find_spec(entry)` from the running interpreter; no emulation of pytest's `sys.path` (spec §4.2, §6).
 - `source_dirs` and `include` pass through unchanged. `testmon.sh` and `python-test.yml` get no code change.
@@ -48,7 +50,7 @@ Claude-Session: https://claude.ai/code/session_01UUcb45JrcPuQRR2TgZxRbT
 
 ## Review Focus
 
-1. **A rewritten path containing `$`** (a package under a directory named `d$x`): step 7 must refuse it, since coverage.py would expand it. Test C38, Task 1.
+1. **A rewritten path containing `$`** (a package under a directory named `d$x`): step 7 must refuse it, naming the rewritten path, since coverage.py would expand it. Spec test C38, Task 1.
 2. **A sibling directory sharing the workspace's prefix** (`$SANDBOX/ws2/sibpkg` beside workspace `$SANDBOX/ws`): a bare `startswith(workspace)` accepts it; the `workspace + "/"` rule refuses it. Test C39, Task 1.
 3. **A package directory that is a symlink out of the workspace** (`src/lnpkg -> $SANDBOX/outside/lnpkg`): `find_spec` reports the in-tree path; only `realpath` shows it is outside, where testmon omits it. Test C40, Task 1.
 4. **An empty `source` list**: stays `[]`, not dropped or rewritten. Test C41, Task 1.
@@ -56,9 +58,9 @@ Claude-Session: https://claude.ai/code/session_01UUcb45JrcPuQRR2TgZxRbT
 
 ---
 
-### Task 1: Rewrite `run.source` package names to directories (implements spec §4.1 steps 1-5, 7, §4.3 `derive`; tests §5.1 helpers, C1-C4, C6, C22-C24, C27-C30, C33-C36, D10-D12)
+### Task 1: Rewrite `run.source` package names to directories (implements spec §4.1 definitions, steps 1-5, 7, §4.3 `derive`; tests §5.1 helpers, C1-C4, C6, C22-C24, C27-C30, C33-C36, C38, C43-C45, D10-D12)
 
-Difficulty: subtle (realpath vs. the path `find_spec` reports, namespace portions, test-sandbox `PYTHONPATH`). Effort: 0.3 d.
+Difficulty: subtle (realpath vs. the path `find_spec` reports, namespace portions, the in-workspace venv's `*lib` paths, test-sandbox `PYTHONPATH`). Effort: 0.35 d.
 
 **Files:**
 - Modify: `.github/scripts/line-coverage-config.py` (new functions before `derive`; `derive` after the `run` type check)
@@ -71,15 +73,16 @@ Difficulty: subtle (realpath vs. the path `find_spec` reports, namespace portion
 - [ ] **Step 1: Write the failing tests** — helpers above; `decide_ws` gains `mkdir -p pkg` before `"$@"`. Every package-name case sets `S=$SANDBOX/ws/src` after `setup_sandbox` and passes `"PYTHONPATH=$S"` to `run_lcc` unless noted. Every input has `branch = true`; each success case uses `assert_out` with the full `run` table; each refusal asserts `assert_eq <message> "$OUT"`, exit 1, and `[[ ! -e $SANDBOX/out/coverage.toml ]]`. Cases exactly as the spec §5.1 rows:
   - Changed: C1 (`mk_pkg src/marginalia`; `run` `{"source": ["src/marginalia"], "branch": false}`, `report` as input, `fail_under` 96.5 kept), C2 (`mk_pkg src/parsim`; `run` with `parallel`, `patch` kept), C3 (`mkdir -p src/governalia`, no `PYTHONPATH`), C4 (`mkdir pkg`), C6 (`mkdir a`); C3/C4/C6 keep `assert_roundtrip`.
   - New: C22, C23, C24, C27, C28, C29, C30, C33, C34 (two runs), C35, C36.
-  - Review Focus: C38 `source = ["pkg"]`, `mk_pkg 'd$x/pkg'`, `PYTHONPATH=$SANDBOX/ws/d\$x` → exit 1, `$OUT` starts with `run.source: ` and ends with `contains $, which coverage expands from the environment`, no out file. C39 `mk_pkg "$SANDBOX/ws2/sibpkg"`, `PYTHONPATH=$SANDBOX/ws2`, `source = ["sibpkg"]` → exit 1, `$OUT` ends with `, outside the workspace (install the project editable)` and contains `/ws2/sibpkg`. C40 `mk_pkg "$SANDBOX/outside/lnpkg"`, `mkdir src && ln -s "$SANDBOX/outside/lnpkg" src/lnpkg`, `source = ["lnpkg"]` → exit 1, outside refusal containing `/outside/lnpkg`. C41 `source = []` → exit 0, `assert_roundtrip C41`.
+  - New, from plan review: C38 (exact message, rewritten path named), C43 (flat `mod.py`, no `PYTHONPATH`), C45 (`touch __init__.py` in the workspace, `PYTHONPATH=$SANDBOX`). C44 per the spec row: `python3 -m venv --without-pip .venv` (pip is not needed; `sysconfig` paths are the same), the `vpkg` copy in that venv's `purelib`, a `kayghd-test.pth` in `purelib` holding `$SANDBOX/ws/src`, and both runs as `run_capture .venv/bin/python "$LCC" pyproject.toml "$SANDBOX/out/coverage.toml"` with no `PYTHONPATH` (not `run_lcc`, which uses the host `python3`).
+  - Review Focus: C39 `mk_pkg "$SANDBOX/ws2/sibpkg"`, `PYTHONPATH=$SANDBOX/ws2`, `source = ["sibpkg"]` → exit 1, `$OUT` ends with `, outside the workspace (install the project editable)` and contains `/ws2/sibpkg`. C40 `mk_pkg "$SANDBOX/outside/lnpkg"`, `mkdir src && ln -s "$SANDBOX/outside/lnpkg" src/lnpkg`, `source = ["lnpkg"]` → exit 1, outside refusal containing `/outside/lnpkg`. C41 `source = []` → exit 0, `assert_roundtrip C41`.
   - Decide: D10, D11, D12 exactly as the spec §5.1 decide rows (D10 uses `assert_decision` with D1's values and checks the derived file; D11 asserts `assert_eq "" "$(out_value pytest-args)"` and no `pytest-args=` line; D12 uses `assert_decision D12 false full false "" "<summary>"`).
 
 - [ ] **Step 2: Run to verify it fails**
 
 Run: `bash tests/test_testmon.sh`
-Expected: exit 1. `FAIL:` lines for C1, C2, C22, C24, C27, C29, C30, C33, C34, C35, C36, C38, C39, C40, D10, D11, D12 (each because the script passes `source` through unchanged and exits 0). C3, C4, C6, C23, C28, C41, D1, D4 and every other case pass (guards: directory entries and top-level modules stay as they are).
+Expected: exit 1. `FAIL:` lines for C1, C2, C22, C24, C27, C29, C30, C33, C34, C35, C36, C38, C39, C40, C43, C44 (a) and (b), C45, D10, D11, D12 (each because the script passes `source` through unchanged and exits 0). C3, C4, C6, C23, C28, C41, D1, D4 and every other case pass (guards: directory entries and top-level modules stay as they are).
 
-- [ ] **Step 3: Implement in `.github/scripts/line-coverage-config.py`** — `source_entries` reads `run.get("source")` (absent → nothing to do): not a list → refuse; per entry, in order: non-string → refuse with `repr`; `$` → refuse; directory → keep; else `resolve`, replacing the entry in place by the returned list, or keeping it on `None`. `resolve`: `find_spec`; `None` → not importable; non-empty `submodule_search_locations` → every location's `realpath` inside (else outside refusal with that realpath) → relpaths in `find_spec` order; no locations: `not spec.has_location` → no source file; `.` in entry → submodule; `realpath(spec.origin)` outside → outside refusal; else `None`. Any rewritten relpath containing `$` → the step 1 `$` refusal (spec step 7; C38 pins only its prefix and suffix). `derive`: after the `run` type check, `table["run"] = dict(run)`, `source_entries(table, os.path.realpath(pyproject.parent))`, then `table["run"]["branch"] = False`; the round-trip check is unchanged.
+- [ ] **Step 3: Implement in `.github/scripts/line-coverage-config.py`** — `source_entries` reads `run.get("source")` (absent → nothing to do): not a list → refuse; per entry, in order: non-string → refuse with `repr`; `$` → refuse; directory → keep; else `resolve`, replacing the entry in place by the returned list, or keeping it on `None`. `resolve`: `find_spec`; `None` → not importable; non-empty `submodule_search_locations` → for each location, in `find_spec` order, its `realpath` is checked installed first (installed refusal), then inside (outside refusal; the workspace root is outside) → relpaths in `find_spec` order; no locations: `not spec.has_location` → no source file; `.` in entry → submodule; `realpath(spec.origin)` installed or not inside → the same two refusals in the same order; else `None`. The installed roots are computed once from `sysconfig.get_paths()` (keys ending in `lib`, each through `realpath`); "under" uses the same `== root or startswith(root + "/")` test. A rewritten relpath containing `$` → the step 7 refusal naming that relpath. `derive`: after the `run` type check, `table["run"] = dict(run)`, `source_entries(table, os.path.realpath(pyproject.parent))`, then `table["run"]["branch"] = False`; the round-trip check is unchanged.
 
 - [ ] **Step 4: Run to verify it passes**
 
@@ -107,14 +110,14 @@ Difficulty: subtle (fd save/restore ordering, buffered `sys.stdout`, `SystemExit
 - Consumes: `resolve(entry, key, workspace)` from Task 1.
 - Produces: `find_spec_quietly(name: str) -> importlib.machinery.ModuleSpec | None` — `find_spec` with fds 1 and 2 on `/dev/null`; lets exceptions propagate after restoring. `resolve` catches `(Exception, SystemExit)` around it.
 
-- [ ] **Step 1: Write the failing tests** — C25, C25b, C25c, C26 exactly as the spec §5.1 rows, `PYTHONPATH=$S`. C25 also asserts `assert_not_contains "$OUT" Traceback` and `assert_eq 1 "$(wc -l <<<"$OUT")"`. C25b's `src/ex/__init__.py`: `import sys; sys.stderr.write("bye\n"); sys.exit(3)`. C25c's `src/noisy/__init__.py`: `import logging, os, sys` then the four writes in spec order; `$OUT` (stdout and stderr, a pipe under `run_capture`) equals the `kayghd_absent_pkg` refusal exactly. C26 asserts `assert_out` with `run.source` `["src/rp/sub"]` and `[[ ! -e src/rp/__pycache__ ]]`.
+- [ ] **Step 1: Write the failing tests** — C25, C25b, C25c, C26 exactly as the spec §5.1 rows, `PYTHONPATH=$S`. C25 also asserts `assert_not_contains "$OUT" Traceback` and `assert_eq 1 "$(wc -l <<<"$OUT")"`. C25b's `src/ex/__init__.py`: `import sys; sys.stderr.write("bye\n"); sys.exit(3)`. C25c's `src/noisy/__init__.py`: `import logging, os, sys` then the five writes in spec order, the last `sys.stderr.write("partial err")` with no newline; `$OUT` (stdout and stderr, a pipe under `run_capture`) equals the `kayghd_absent_pkg` refusal exactly. C26 asserts `assert_out` with `run.source` `["src/rp/sub"]` and `[[ ! -e src/rp/__pycache__ ]]`.
 
 - [ ] **Step 2: Run to verify it fails**
 
 Run: `bash tests/test_testmon.sh`
 Expected: exit 1; `FAIL:` only for C25 (Python traceback, not the one line), C25b (exit 3 and `bye`), C25c (noise lines in `$OUT`), C26 (`src/rp/__pycache__` exists). Its `run.source` assertion already passes.
 
-- [ ] **Step 3: Implement** — `find_spec_quietly`: `sys.stdout.flush()`, `sys.stderr.flush()`, save fds 1 and 2 with `os.dup`, `os.dup2` a `/dev/null` fd onto both, call `importlib.util.find_spec`; in the `finally`: flush both again, `os.dup2` the saved fds back, close the saved and `/dev/null` fds. The second flush must come before the restore (spec §4.1 step 3: otherwise `out noise` buffered in `sys.stdout` is written after the restore). `resolve` wraps the call in `except (Exception, SystemExit) as exc` → `cannot resolve` refusal with `type(exc).__name__`. Set `sys.dont_write_bytecode = True` before the first resolution.
+- [ ] **Step 3: Implement** — `find_spec_quietly`: `sys.stdout.flush()`, `sys.stderr.flush()`, save fds 1 and 2 with `os.dup`, `os.dup2` a `/dev/null` fd onto both, call `importlib.util.find_spec`; in the `finally`: flush both again, `os.dup2` the saved fds back, close the saved and `/dev/null` fds. The second flush of both streams must come before the restore (spec §4.1 step 3: otherwise `out noise` buffered in `sys.stdout`, or `partial err` left in `sys.stderr`'s line buffer, is written after the restore). No libc `fflush` through `ctypes` (ruling p4). `resolve` wraps the call in `except (Exception, SystemExit) as exc` → `cannot resolve` refusal with `type(exc).__name__`. Set `sys.dont_write_bytecode = True` before the first resolution.
 
 - [ ] **Step 4: Run to verify it passes**
 
@@ -143,14 +146,14 @@ Difficulty: routine. Effort: 0.15 d. Depends on Task 2.
 **Interfaces:**
 - Consumes: `source_entries`, `resolve` (Tasks 1-2); `resolve` already takes `key`.
 
-- [ ] **Step 1: Write the failing tests** — C31, C32, C37 exactly as the spec §5.1 rows, `PYTHONPATH=$S`, `assert_out` with the full `run` table (C31 has no `source_pkgs` key; C32 keeps `source_pkgs = ["single"]` and gains `source = ["src/pkg"]`). Review Focus C42: `source_pkgs = ["scripts/w"]`, `mkdir -p scripts/w` → exit 1, `$OUT` exactly `run.source_pkgs: scripts/w is not importable from the job venv (install the project editable)`.
+- [ ] **Step 1: Write the failing tests** — C31, C32, C37 exactly as the spec §5.1 rows, `PYTHONPATH=$S`, `assert_out` with the full `run` table (C31 has no `source_pkgs` key and keeps `source_dirs = ["lib"]` and `include = ["src/*"]` unchanged; C32 keeps `source_pkgs = ["single"]` and gains `source = ["src/pkg"]`). Review Focus C42: `source_pkgs = ["scripts/w"]`, `mkdir -p scripts/w` → exit 1, `$OUT` exactly `run.source_pkgs: scripts/w is not importable from the job venv (install the project editable)`.
 
 - [ ] **Step 2: Run to verify it fails**
 
 Run: `bash tests/test_testmon.sh`
 Expected: exit 1; `FAIL:` only for C31, C32 (`source_pkgs` passed through), C37, C42 (exit 0).
 
-- [ ] **Step 3: Implement** — `source_entries` treats `source_pkgs` with the same per-entry checks under key `run.source_pkgs`, skipping the directory test; entries `resolve` rewrites are appended to `source` (created when absent) after its own entries; `source_pkgs` keeps the entries left as they were, and the key is deleted when none is left. Docstring per spec §4.3: replace "with `run.branch` set to false and nothing else changed" by the contract (branch false; each package-name entry of `run.source` and `run.source_pkgs` named by its directory relative to the directory of `<pyproject.toml>`, as the running interpreter resolves it; `source_pkgs` rewrites land in `source`); add the new refusal causes (not a list or string, `$`, cannot resolve, not importable, outside that directory, no source file, submodule); state it must run under the job venv's interpreter with cwd = that directory. `testmon.sh` header: "a line-only copy of the pyproject coverage settings" → "a line-only copy of the pyproject coverage settings, package sources named by directory". README bullet, spec §4.3 text: "With `coverage` on, each package named in `[tool.coverage.run] source` or `source_pkgs` must import from the job venv to a directory inside the repository, as the editable install of `uv sync` gives. Testmon runs name it by that directory, because pytest-testmon drops the lines of a source named by package. A package that does not resolve that way turns selection off and fails a record run, and so does a dotted submodule. This includes a top-level module at the repository root of a project that is not installed."
+- [ ] **Step 3: Implement** — `source_entries` treats `source_pkgs` with the same per-entry checks under key `run.source_pkgs`, skipping the directory test; entries `resolve` rewrites are appended to `source` (created when absent) after its own entries; `source_pkgs` keeps the entries left as they were, and the key is deleted when none is left. Docstring per spec §4.3: replace "with `run.branch` set to false and nothing else changed" by the contract (branch false; each package-name entry of `run.source` and `run.source_pkgs` named by its directory relative to the directory of `<pyproject.toml>`, as the running interpreter resolves it; `source_pkgs` rewrites land in `source`); add the new refusal causes (not a list or string, `$`, cannot resolve, not importable, an installed copy in the interpreter's library paths, outside that directory or at its root, a rewritten path containing `$`, no source file, submodule); state it must run under the job venv's interpreter with cwd = that directory. `testmon.sh` header: "a line-only copy of the pyproject coverage settings" → "a line-only copy of the pyproject coverage settings, package sources named by directory". README bullet, spec §4.3 text: "With `coverage` on, each package named in `[tool.coverage.run] source` or `source_pkgs` must import from the job venv to a directory inside the repository, as the editable install of `uv sync` gives. Testmon runs name it by that directory, because pytest-testmon drops the lines of a source named by package. A package that does not resolve that way turns selection off and fails a record run, and so does a dotted submodule. This includes a top-level module at the repository root of a project that is not installed."
 
 - [ ] **Step 4: Run to verify it passes, then the static checks**
 
@@ -166,16 +169,14 @@ git commit -m "fix(testmon): move source_pkgs coverage sources to directories; d
 Claude-Session: https://claude.ai/code/session_01UUcb45JrcPuQRR2TgZxRbT"
 ```
 
-### Task 4 (orchestrator): local gates, open the PR, then review it
+### Task 4 (orchestrator): local gates, then the close-out pipeline
 
-Not an implementer task; no failing-test or implementation steps; no day estimate.
+Not an implementer task; no failing-test or implementation steps; no day estimate. This repo has no CI (every workflow is `workflow_call` only), so the gates are local.
 
-1. Local gates: `bash tests/run.sh` (`tests/run.sh: all 10 file(s) passed`), `uvx --from actionlint-py==1.7.12.25 actionlint` (exit 0), and C14 unchanged (`python3 .github/scripts/line-coverage-config.py pyproject.toml` prints the usage line).
-2. `/superpowers:finishing-a-development-branch`, option 2 "Push and create a Pull Request"; body ends `closes #27` (spec front matter) and names the gates run; arm `kayghd:pr-checks-watch` if the repo has checks.
-3. `/pr-review-toolkit:review-pr` over `git diff origin/main...HEAD`; post the summary with `gh pr comment <n> --body-file <file>`.
-4. `/superpowers:receiving-code-review`: fix confirmed findings on the branch (re-run `bash tests/test_testmon.sh` and the gates), push back with evidence otherwise; push.
+1. Local gates: `bash tests/run.sh` (`tests/run.sh: all 10 file(s) passed`), `uvx --from actionlint-py==1.7.12.25 actionlint` (exit 0), and C14 unchanged (`python3 .github/scripts/line-coverage-config.py pyproject.toml` prints the usage line, exit 1).
+2. The orchestrator's own close-out pipeline: `kayghd:orchestrate-issue` steps 10-12 and its no-CI merge path.
 
-Verification: the review summary is a PR comment; every Critical/Important finding is fixed (commit named) or answered with evidence; the gates pass on the PR head. Merging and moving `v2` are out of scope.
+Verification: all three gates pass on the branch head before step 2 starts.
 
 ### Task 5 (orchestrator runs): marginalia real-suite check on msi (implements spec §5.3)
 
@@ -224,16 +225,28 @@ Verification (spec §5.3 Expected): (1) `grep -n '"source"' "$W/pkg.toml" "$W/di
 
 | Spec item | Task |
 |---|---|
-| §4.1 steps 1, 2, 3 (resolve, None), 4, 5, 7 | 1 |
+| §4.1 inside/installed definitions, steps 1, 2, 3 (resolve, None), 4, 5, 7 | 1 |
 | §4.1 step 3 (exceptions, `SystemExit`, fds and flushes), `dont_write_bytecode` | 2 |
 | §4.1 step 6, `run.source_pkgs` messages | 3 |
 | §4.3 `derive` wiring | 1 |
 | §4.3 docstring, `testmon.sh` header, README bullet | 3 |
 | §4.4 | already committed |
-| §5.1 helpers, C1-C4, C6, C22-C24, C27-C30, C33-C36, D1/D4 unchanged, D10-D12 | 1 |
+| §5.1 helpers, C1-C4, C6, C22-C24, C27-C30, C33-C36, C38, C43-C45, D1/D4 unchanged, D10-D12 | 1 |
 | §5.1 C25, C25b, C25c, C26 | 2 |
 | §5.1 C31, C32, C37 | 3 |
 | §5.2 ruff, black / `run.sh`, C14 | 3 / 4 |
 | §5.3 | 5 |
 
 ## Review triage
+
+Plan review r1 (`review-plan/triage.jsonl` kept lines 1-9; rulings p1-p9 in `design-rulings.md`; spec side at `5936b36`):
+
+- p1: applied — Global Constraints (installed definition and refusal string); Task 1 Step 1 C44 (sandbox venv, run with its own python), Step 2 RED list, Step 3 installed-before-inside check in `resolve`; Task 3 docstring cause.
+- p2: applied — Task 2 Step 1 C25c gains the unterminated `sys.stderr.write("partial err")`; Step 3 names why the stderr flush before restore matters.
+- p3: applied — spec-only wording (§4.1 step 3 at `5936b36`); the plan's Task 2 Step 3 already flushes both streams before redirect and before restore; no plan text depended on the old parenthetical.
+- p4: applied — Task 2 Step 3: no libc `fflush` through `ctypes`, per the ruling; claim narrowing is in the spec at `5936b36`.
+- p5: applied — Task 1 Step 1 C43, Step 2 RED list.
+- p6: applied — Global Constraints step 7 message; Task 1 Step 1 C38 exact (spec row replaces the plan's prefix/suffix version), Step 3; Review Focus 1.
+- p7: applied — Task 3 Step 1 C31 asserts `source_dirs` and `include` unchanged.
+- p8: applied — Global Constraints inside definition (root excluded); Task 1 Step 1 C45, Step 2 RED list, Step 3.
+- p9: applied — Task 4 reduced to the local gates and the orchestrator's close-out pipeline (orchestrate-issue steps 10-12, no-CI merge).
