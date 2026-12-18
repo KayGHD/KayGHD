@@ -17,12 +17,18 @@ Requires Python 3.11 or later (tomllib).
 """
 
 import configparser
+import functools
+import importlib.util
 import json
+import os
 import sys
+import sysconfig
 import tomllib
 from pathlib import Path
 
 USAGE = "usage: line-coverage-config.py <pyproject.toml> <out.toml>"
+EDITABLE = "(install the project editable)"
+DOLLAR = "which coverage expands from the environment"
 
 
 class Refusal(Exception):
@@ -105,6 +111,86 @@ def canonical(value: object) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
 
+@functools.cache
+def installed_roots() -> tuple[str, ...]:
+    """The real paths of the running interpreter's library directories (keys ending in lib)."""
+    paths = sysconfig.get_paths()
+    return tuple(os.path.realpath(path) for key, path in paths.items() if key.endswith("lib"))
+
+
+def under(path: str, root: str) -> bool:
+    """Whether path is root or lies below it."""
+    return path == root or path.startswith(root + "/")
+
+
+def checked_location(entry: str, key: str, location: str, workspace: str) -> str:
+    """The real path of location, refused when installed or not inside the workspace."""
+    real = os.path.realpath(location)
+    if any(under(real, root) for root in installed_roots()):
+        raise Refusal(
+            f"{key}: {entry} resolves to {real}, an installed copy in the job venv {EDITABLE}"
+        )
+    if not real.startswith(workspace + "/"):
+        raise Refusal(f"{key}: {entry} resolves to {real}, outside the workspace {EDITABLE}")
+    return real
+
+
+def resolve(entry: str, key: str, workspace: str) -> list[str] | None:
+    """The workspace-relative directories that stand for package entry, in import order.
+
+    None for a top-level module inside the workspace, which stays named as it is. Refuses a
+    name the running interpreter cannot import, one without a source file, a dotted module,
+    and any package or module location that is installed or not inside the workspace.
+    """
+    spec = importlib.util.find_spec(entry)
+    if spec is None:
+        raise Refusal(f"{key}: {entry} is not importable from the job venv {EDITABLE}")
+    locations = list(spec.submodule_search_locations or [])
+    if locations:
+        relpaths = [
+            os.path.relpath(checked_location(entry, key, location, workspace), workspace)
+            for location in locations
+        ]
+        for relpath in relpaths:
+            if "$" in relpath:
+                raise Refusal(f"{key}: {entry} resolves to {relpath}, which contains $, {DOLLAR}")
+        return relpaths
+    if not spec.has_location:
+        raise Refusal(f"{key}: {entry} has no source file")
+    if "." in entry:
+        raise Refusal(f"{key}: {entry} is a submodule, which testmon runs cannot measure by name")
+    checked_location(entry, key, spec.origin, workspace)
+    return None
+
+
+def source_entries(table: dict, workspace: str) -> None:
+    """Name each package entry of table["run"]["source"] by its directory, in place.
+
+    Entries that are directories under workspace, and top-level modules inside it, stay as
+    they are; every other entry is replaced, in its position, by the directories `resolve`
+    gives. Refuses a source that is not an array of strings and an entry containing $.
+    """
+    run = table["run"]
+    if "source" not in run:
+        return
+    key = "run.source"
+    source = run["source"]
+    if not isinstance(source, list):
+        raise Refusal(f"{key} is not an array")
+    rewritten = []
+    for entry in source:
+        if not isinstance(entry, str):
+            raise Refusal(f"{key}: {entry!r} is not a string")
+        if "$" in entry:
+            raise Refusal(f"{key}: {entry} contains $, {DOLLAR}")
+        if os.path.isdir(os.path.join(workspace, entry)):
+            rewritten.append(entry)
+            continue
+        directories = resolve(entry, key, workspace)
+        rewritten.extend([entry] if directories is None else directories)
+    run["source"] = rewritten
+
+
 def derive(pyproject: Path) -> str:
     """The line-only config text for pyproject, verified by round-trip."""
     check_sources(pyproject.parent)
@@ -112,7 +198,9 @@ def derive(pyproject: Path) -> str:
     run = table.get("run", {})
     if not isinstance(run, dict):
         raise Refusal("run: unsupported value type " + type(run).__name__)
-    table["run"] = {**run, "branch": False}
+    table["run"] = dict(run)
+    source_entries(table, os.path.realpath(pyproject.parent))
+    table["run"]["branch"] = False
     text = "\n".join(table_lines([], table)) + "\n"
     try:
         parsed = tomllib.loads(text)
