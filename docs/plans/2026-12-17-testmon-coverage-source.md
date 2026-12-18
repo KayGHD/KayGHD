@@ -1,9 +1,9 @@
 ---
 Spec: docs/specs/2026-12-17-testmon-coverage-source.md
-Status: Draft for review
+Status: Executed
 Effort: about 1 day (Tasks 1-3 0.65 d; Task 5 0.4 d); Task 4 is the orchestrator's and excluded
 Dependencies: #21 and #24 merged (`a8bf8ad`, `73f430c`, this branch's base). Task 5 needs a marginalia checkout on msi (spec §5.3).
-Last revised: 2026-12-17 (plan review r1: p1-p9 applied)
+Last revised: 2026-12-17 (executed; close-out review added C47, C48)
 Skeleton:
   - "Task 1: line-coverage-config.py rewrites run.source package names to workspace directories; test helpers, C1-C4/C6 changes, C22-C24, C27-C30, C33-C36, C38-C41, C43-C45, D10-D12"
   - "Task 2: dotted names and import side effects: exceptions, SystemExit, fds 1/2 silenced with flushes, no bytecode; C25, C25b, C25c, C26"

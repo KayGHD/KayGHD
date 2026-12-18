@@ -1,7 +1,7 @@
 ---
 Date: 2026-12-17
 Last revised: 2026-12-17
-Status: Draft for review
+Status: Implemented
 Branch: fix/27-testmon-coverage-source
 Roadmap: KayGHD/KayGHD#27 (corrects #21, `docs/specs/2026-12-16-testmon-selection.md`)
 Effort: about 1 day (see §8)
@@ -274,7 +274,9 @@ its own python):
    (`inorout.py:105-123`). An `Exception` or a `SystemExit` raised during the call (a parent
    `__init__` may call `sys.exit`, which `except Exception` would let through) →
    `run.source: cannot resolve <entry>: <ExceptionType>: <message on one line>`. `None` →
-   `run.source: <entry> is not importable from the job venv (install the project editable)`.
+   `run.source: <entry> is not importable from the job venv (install the project editable)`,
+   except for an entry containing `/` that is not a directory under the workspace, which can
+   never be a module name: `run.source: <entry> is neither a directory nor an importable name`.
    During the call, file descriptors 1 and 2 point at `/dev/null` (saved with `os.dup`, set
    with `os.dup2`, restored in a `finally`). The script calls `sys.stdout.flush()` and
    `sys.stderr.flush()` before it points them at `/dev/null` and again before it restores
@@ -456,6 +458,10 @@ New cases (`source` means `[tool.coverage.run] source`; `branch = true` in every
 | C25 | `source = ["boom.child"]`; `mk_pkg src/boom/child`; `src/boom/__init__.py` holds `raise RuntimeError("needs a GPU")` | exit 1; stderr exactly `run.source: cannot resolve boom.child: RuntimeError: needs a GPU`; one line; no `Traceback`; no out file |
 | C25b | `source = ["ex.child"]`; `mk_pkg src/ex/child`; `src/ex/__init__.py` writes `bye` to `sys.stderr` then calls `sys.exit(3)` | exit 1; stderr exactly `run.source: cannot resolve ex.child: SystemExit: 3`; no out file |
 | C25c | `source = ["noisy.child", "kayghd_absent_pkg"]`; `mk_pkg src/noisy/child`; `src/noisy/__init__.py` runs `print("out noise")`, `sys.stderr.write("err noise\n")`, `os.write(2, b"fd2 noise\n")`, `logging.warning("log noise")`, `sys.stderr.write("partial err")` (no newline) | exit 1; stdout+stderr exactly `run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)` (no noise line). Without the stdout flush before the restore, `out noise` leaks (stdout is a pipe under `run_capture`). Without the stderr flush, `partial err` is glued to the front of the refusal. Either way the case fails |
+| C25d | `source = ["so.child", "kayghd_absent_pkg"]`; `mk_pkg src/so/child`; `src/so/__init__.py` runs `print("out noise")`, then sets `sys.stdout = None` | exit 1; stdout+stderr exactly `run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)` (no noise, and the refusal still prints); no out file |
+| C25e | `source = ["se.child"]`; `mk_pkg src/se/child`; `src/se/__init__.py` sets `sys.stderr = io.StringIO()`, then raises `RuntimeError("needs a GPU")` | exit 1; stderr exactly `run.source: cannot resolve se.child: RuntimeError: needs a GPU`; no out file |
+| C25f | `source = ["sc.child", "kayghd_absent_pkg"]`; `mk_pkg src/sc/child`; `src/sc/__init__.py` runs `print("out noise")`, then `sys.stdout.close()` | exit 1; stdout+stderr exactly `run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)` (no noise, and the refusal still prints); no out file |
+| C25g | `source = ["sg.child", "kayghd_absent_pkg"]`; `mk_pkg src/sg/child`; `src/sg/__init__.py` runs `sys.stderr.write("partial err")`, then `sys.stderr.close()` | exit 1; stdout+stderr exactly `run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)` (no noise, and the refusal still prints); no out file |
 | C26 | dotted package: `source = ["rp.sub"]`; `mk_pkg src/rp src/rp/sub` | exit 0; `run.source` = `["src/rp/sub"]`; no `src/rp/__pycache__` afterwards |
 | C27 | namespace package: `source = ["ns"]`; `src/ns/a.py` and `lib2/ns/b.py` (no `__init__.py`); `PYTHONPATH=$S:$SANDBOX/ws/lib2` | exit 0; `run.source` = `["src/ns", "lib2/ns"]` |
 | C28 | top-level module: `source = ["single"]`; `src/single.py` | exit 0; `run.source` = `["single"]` |
@@ -469,9 +475,16 @@ New cases (`source` means `[tool.coverage.run] source`; `branch = true` in every
 | C36 | built-in: `source = ["sys"]`, no `PYTHONPATH` | exit 1; stderr exactly `run.source: sys has no source file` |
 | C37 | `source_pkgs = ["kayghd_absent_pkg"]` | exit 1; stderr exactly `run.source_pkgs: kayghd_absent_pkg is not importable from the job venv (install the project editable)` |
 | C38 | `source = ["pkg"]`; `mk_pkg 'd$x/pkg'`; `PYTHONPATH=$SANDBOX/ws/d$x` (literal `$`) | exit 1; stderr exactly `run.source: pkg resolves to d$x/pkg, which contains $, which coverage expands from the environment`; no out file |
+| C39 | sibling directory: `source = ["sibpkg"]`; `mk_pkg "$SANDBOX/ws2/sibpkg"`; `PYTHONPATH=$SANDBOX/ws2` | exit 1; stderr starts with `run.source: sibpkg resolves to `, ends with `, outside the workspace (install the project editable)` and contains `/ws2/sibpkg`; one line; no out file |
+| C40 | symlink out of the workspace: `source = ["lnpkg"]`; `mk_pkg "$SANDBOX/outside/lnpkg"`; `ln -s "$SANDBOX/outside/lnpkg" src/lnpkg`; `PYTHONPATH=$S` | exit 1; stderr starts with `run.source: lnpkg resolves to `, ends with `, outside the workspace (install the project editable)` and contains `/outside/lnpkg`; one line; no out file |
+| C41 | `source = []`, no `PYTHONPATH` | exit 0; `assert_roundtrip C41`: `run` = `{"source": [], "branch": false}` |
+| C42 | `source_pkgs = ["scripts/w"]`; `mkdir -p scripts/w`; no `PYTHONPATH` | exit 1; stderr exactly `run.source_pkgs: scripts/w is not importable from the job venv (install the project editable)` (no directory shortcut for `source_pkgs`); no out file |
 | C43 | flat-layout module, project not installed: `source = ["mod"]`; `mod.py` at the workspace root; no `PYTHONPATH` | exit 1; stderr exactly `run.source: mod is not importable from the job venv (install the project editable)`. An implementation that put the cwd on `sys.path` fails here |
 | C44 | installed copy in a workspace venv: `python3 -m venv .venv` in the workspace; `mk_pkg "$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/vpkg"`; `mk_pkg src/epkg`; a `.pth` in that `purelib` holding `$SANDBOX/ws/src`; the script run with `.venv/bin/python`, no `PYTHONPATH`. (a) `source = ["epkg"]`; (b) `source = ["vpkg"]` | (a) exit 0, `run.source` = `["src/epkg"]`: an editable-style install still rewrites. (b) exit 1; stderr starts with `run.source: vpkg resolves to `, ends with `, an installed copy in the job venv (install the project editable)` and contains `/.venv/lib/`. Without the installed check, (b) exits 0 with `.venv/lib/python3.x/site-packages/vpkg` |
 | C45 | package at the workspace root: `touch __init__.py` in the workspace; `PYTHONPATH=$SANDBOX`; `source = ["ws"]` | exit 1; stderr starts with `run.source: ws resolves to `, ends with `, outside the workspace (install the project editable)` and contains `/ws`; not rewritten to `.` |
+| C46 | `source_pkgs = ["rp.sub"]`; `mk_pkg src/rp src/rp/sub` | exit 0; `run` = `{"source": ["src/rp/sub"], "branch": false}`; no `src/rp/__pycache__` afterwards |
+| C47 | top-level module outside the workspace: `source = ["extmod"]`; empty `$SANDBOX/outside/extmod.py`; `PYTHONPATH=$SANDBOX/outside` | exit 1; stderr starts with `run.source: extmod resolves to `, ends with `, outside the workspace (install the project editable)` and contains `/outside/extmod.py`; one line; no out file |
+| C48 | path entry that is not a directory: `source = ["src/gone"]`, no `src/gone`, no `PYTHONPATH` | exit 1; stderr exactly `run.source: src/gone is neither a directory nor an importable name`; no out file |
 
 Decide cases, through `derive_config`, the stub venv and the host `python3`:
 
@@ -490,7 +503,7 @@ Decide cases, through `derive_config`, the stub venv and the host `python3`:
 - `python3 .github/scripts/line-coverage-config.py` with one argument still prints the usage
   line (C14 unchanged).
 
-### 5.3 Real-suite check: marginalia on msi (run before merge; the commands, not done here)
+### 5.3 Real-suite check: marginalia on msi (ran before merge; passed)
 
 The check runs the same tree three times, as `run.sh` in the probe directory did: a reference
 with today's derived config (package source, no testmon), then a control and a testmon record
@@ -551,6 +564,15 @@ Expected:
 
 Any difference: stop, keep `$W`, and debug before merge. Delete `$W` afterwards.
 
+Result (msi, marginalia `origin/main` `fdb08d0`): passed. `pkg.toml` named `["marginalia"]` and
+`dir.toml` `["src/marginalia"]`, both with branch off. The reference run (package-name config,
+no testmon), the control run (patched script's config, no testmon) and the testmon run
+(patched script's config, `--testmon --testmon-noselect -n 8`) each ended with 4 failed, 9663
+passed, 17 skipped and 23 errors. Each measured 169 files and 24,721 of 25,343 lines, with
+identical per-file executed lines in all three. The never-executed list was
+`['src/marginalia/__main__.py']` in all three, and branch coverage was off in all three. The
+script was then at `aa2fc0b`; the final `f34c40f` derives a byte-identical config.
+
 ## 6. Out of scope
 
 - Branch coverage on testmon runs: pytest-testmon refuses it (§3.5).
@@ -581,7 +603,7 @@ Any difference: stop, keep `$W`, and debug before merge. Delete `$W` afterwards.
 
 | Phase | Work | Size |
 |---|---|---|
-| 1 | `tests/test_testmon.sh`: helpers, changed C1–C4, C6, `decide_ws`; new C22–C37 with C25b and C25c, C38, C43–C45, D10–D12 (red; the plan adds C39–C42) | 0.25 d |
+| 1 | `tests/test_testmon.sh`: helpers, changed C1–C4, C6, `decide_ws`; new C22–C37 with C25b and C25c, C38, C43–C45, D10–D12 (red; C39–C42, C25d–C25g, C46–C48 were added during implementation and review) | 0.25 d |
 | 2 | `line-coverage-config.py` `source_entries` and the docstring (§4.3); to green | 0.25 d |
 | 3 | `testmon.sh` header comment, README bullet (§4.3); `bash tests/run.sh`, ruff, black (§5.2) | 0.1 d |
 | 4 | Real-suite check on msi (§5.3) | 0.4 d |
