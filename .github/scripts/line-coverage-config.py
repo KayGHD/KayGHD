@@ -18,11 +18,12 @@ Exit 0 with the file written, or exit 1 with one line on stderr giving the reaso
 file written. It refuses when coverage.py would take its settings from somewhere other than
 pyproject.toml (a .coveragerc, .coveragerc.toml, or a `coverage:` section in setup.cfg or
 tox.ini, looked up beside pyproject.toml), when a value has a type it cannot write, and when
-a source entry is not a list or string, contains `$`, cannot be resolved (a parent package
-that raises or exits during resolution gives `cannot resolve`), is not importable, resolves to
-an installed copy in the interpreter's library paths or outside that directory or to its
-root, resolves to a path containing `$`, has no source file, or is a submodule, and when
-the written text does not parse back to the table it was derived from.
+`run.source` or `run.source_pkgs` is not an array, or an entry is not a string, contains `$`,
+cannot be resolved (a parent package that raises or exits during resolution gives `cannot
+resolve`), is not importable, resolves to an installed copy in the interpreter's library
+paths or outside the directory of <pyproject.toml> or to its root, resolves to a path
+containing `$`, has no source file, or is a submodule, and when the written text does not parse back to the table it was
+derived from.
 
 Requires Python 3.11 or later (tomllib).
 """
@@ -261,11 +262,11 @@ def source_entries(table: dict, workspace: str) -> None:
             raise Refusal(f"run.{name} is not an array")
     source = []
     for entry in run.get("source", []):
-        directories = entry_directories(entry, "run.source", workspace, True)
+        directories = entry_directories(entry, "run.source", workspace, dirs_ok=True)
         source.extend([entry] if directories is None else directories)
     kept = []
     for entry in run.get("source_pkgs", []):
-        directories = entry_directories(entry, "run.source_pkgs", workspace, False)
+        directories = entry_directories(entry, "run.source_pkgs", workspace, dirs_ok=False)
         if directories is None:
             kept.append(entry)
         else:

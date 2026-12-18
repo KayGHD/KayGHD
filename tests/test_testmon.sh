@@ -1466,15 +1466,15 @@ assert_refusal C42 \
   "run.source_pkgs: scripts/w is not importable from the job venv (install the project editable)"
 teardown_sandbox
 
-# C43 a source_pkgs package writes no bytecode while resolved
+# C46 a source_pkgs package writes no bytecode while resolved
 setup_sandbox
 S=$SANDBOX/ws/src
 printf '[tool.coverage.run]\nsource_pkgs = ["rp.sub"]\nbranch = true\n' >pyproject.toml
 mk_pkg src/rp src/rp/sub
 run_lcc "PYTHONPATH=$S"
-assert_eq 0 "$RC" "C43 exit"
-assert_out C43 '{"tool": {"coverage": {"run": {"source": ["src/rp/sub"], "branch": false}}}}'
-[[ ! -e src/rp/__pycache__ ]] || fail "C43 src/rp/__pycache__ written"
+assert_eq 0 "$RC" "C46 exit"
+assert_out C46 '{"tool": {"coverage": {"run": {"source": ["src/rp/sub"], "branch": false}}}}'
+[[ ! -e src/rp/__pycache__ ]] || fail "C46 src/rp/__pycache__ written"
 teardown_sandbox
 
 finish
