@@ -25,10 +25,10 @@
 # run passes --testmon-noselect; a select run passes --testmon-forceselect only when MATCHED is
 # a record of PREFIX at most MAX_AGE_DAYS old and .testmondata exists; every other case runs the
 # whole suite with no testmon argument. With COVERAGE=true a record or select run also passes
-# --cov-config (a line-only copy of the pyproject coverage settings, derived into
-# $RUNNER_TEMP) and --cov-fail-under=0, and line-coverage is true. Only a record run whose
-# line-only config cannot be derived exits non-zero; every other case exits 0, a select run
-# that cannot derive it runs the whole suite.
+# --cov-config (a line-only copy of the pyproject coverage settings, package sources named by
+# directory, derived into $RUNNER_TEMP) and --cov-fail-under=0, and line-coverage is true. Only
+# a record run whose line-only config cannot be derived exits non-zero; every other case exits
+# 0, a select run that cannot derive it runs the whole suite.
 set -euo pipefail
 
 # A restored record older than this many days is not selected from.

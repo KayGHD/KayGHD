@@ -1,6 +1,6 @@
 ---
 Date: 2026-12-16
-Last revised: 2026-12-16 (Q-D line-only coverage; reconcile with merged #20 at 841d844)
+Last revised: 2026-12-17 (line-coverage correction: package sources named by directory, see 2026-12-17-testmon-coverage-source.md)
 Status: Plan-ready
 Branch: feat/21-testmon-selection
 Roadmap: KayGHD/KayGHD#21 (companion: #20, skip the post-merge run)
@@ -27,6 +27,12 @@ closes: ["#21"]
   The run measures line coverage only, so diff coverage counts changed statements without
   branch arcs. It drops the coverage floor (`--cov-fail-under=0`) and reports itself as
   selected. Otherwise run the full suite exactly as today.
+  **Correction:** a testmon run's line coverage is only usable because the derived config
+  names every package-name `source`/`source_pkgs` entry by its directory. pytest-testmon hands
+  each test's lines back to pytest-cov through `forward_lines`, which keeps a file only when
+  `cov._should_trace(file, None)` traces it. With no frame, coverage.py cannot match a package
+  name, so every line run inside a test body was dropped (marginalia: 7,030 of 25,325 lines
+  covered instead of 24,691). See `docs/specs/2026-12-17-testmon-coverage-source.md`.
 - **Full** (every other event, `push` included): run exactly as today with no testmon flags.
 
 pytest-testmon refuses to run beside branch coverage (§3.3), and every candidate caller sets
@@ -252,7 +258,8 @@ packaging ("Update packages, migrate to ESM").
   which is the workspace root in this job. Spike (§3.3 probe): `source = ["src/gov"]` (a
   path, like governalia's `src/governalia` and penstock's `scripts/dask_worker`), read from a
   derived file in another directory, measures the same file set as the plain run
-  (`['src/gov/__init__.py']` both).
+  (`['src/gov/__init__.py']` both). **Corrected:** a matching file set is not evidence of a
+  usable measurement. It cannot show lines that a testmon run drops (`docs/specs/2026-12-17-testmon-coverage-source.md` §2, §3.7).
 - `run.patch = ["subprocess"]` sets `parallel = True` in `post_process` (`config.py:574-575`).
   parsim sets `parallel = true` and `patch = ["subprocess"]` (tracker, Q-D). Spike (§3.3
   probe, with both settings and a test that runs code in a `subprocess`): the plain
@@ -536,6 +543,12 @@ What it does (exit 0 and the file written, or exit 1 and one line on stderr nami
    `partial_branches`, `include_namespace_packages`, `parallel`, `patch`, `concurrency`,
    `plugins` and every other key pass through unchanged. Paths stay relative and resolve
    against the workspace, as they do from `pyproject.toml` (§3.8).
+   **Correction:** `source` and `source_pkgs` do not pass through unchanged. Each entry that
+   coverage.py treats as a package name is rewritten to its directory, relative to the
+   workspace and resolved in the job venv, and an entry that cannot be named that way is
+   refused. pytest-testmon's `forward_lines` filters without a frame, and coverage.py can match
+   a package name only from the frame's module name. Rule and cases:
+   `docs/specs/2026-12-17-testmon-coverage-source.md` §4.1.
 3. Serialise to TOML under `[tool.coverage.<table>]` headers (nested tables as dotted headers),
    with every key and every string written as
    `json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")`, a JSON
@@ -592,6 +605,12 @@ The backstop is enforced by construction, not by API look-ups:
   `meta.branch_coverage` is `false` (spike: `rec.json`). `Coverage summary` still prints the
   total against the floor. That line is informational: it does not fail, and the decide
   summary line just above it says "line coverage only, coverage floor not enforced".
+  **Correction:** the measurement equals a non-testmon line-only run only with directory
+  sources. With a package-name source, pytest-testmon's `forward_lines` drops every line run
+  inside a test body, because `cov._should_trace(file, None)` has no frame from which to take
+  the module name. So the derived config names package sources by directory
+  (`docs/specs/2026-12-17-testmon-coverage-source.md`). Diff coverage on a testmon run (the
+  caller contract below) holds only with that rewrite.
 - **Every other run** (push, `pull_request` runs that fall back to the whole suite, any event
   without `testmon`) passes no testmon flag and no derived config. It measures branch coverage
   and enforces the floor exactly as today. #20's skip-if-tested record for such a PR run is
@@ -879,7 +898,7 @@ host `python3`, cwd `$SANDBOX/ws`, out file `$SANDBOX/out/coverage.toml`). "Roun
 
 | Id | Input `pyproject.toml` | Expected |
 |---|---|---|
-| C1 | marginalia's shape: `run` `source=["marginalia"]`, `branch=true`; `report` `fail_under=96.5`, `precision=2`, `include_namespace_packages=true` | exit 0; round-trips; `report` keys unchanged, `fail_under` still `96.5` |
+| C1 | marginalia's shape: `run` `source=["marginalia"]`, `branch=true`; `report` `fail_under=96.5`, `precision=2`, `include_namespace_packages=true` | exit 0; round-trips; `report` keys unchanged, `fail_under` still `96.5`. **Corrected:** `source` is now rewritten to `["src/marginalia"]` (and C2's to `["src/parsim"]`); see `docs/specs/2026-12-17-testmon-coverage-source.md` §5.1 |
 | C2 | parsim's shape: `run` adds `parallel=true`, `patch=["subprocess"]` | exit 0; round-trips; `parallel` and `patch` unchanged |
 | C3 | governalia's shape: `source=["src/governalia"]` and no `include_namespace_packages` | exit 0; round-trips; `source` is the same relative string |
 | C4 | every value type the emitter handles: `paths = {src = ["src/", "/ci/*/src/"]}`, `exclude_also = ['if TYPE_CHECKING:', '\.\.\.$', 'raise NotImplementedError\("x"\)']` (backslashes, quotes), a float, a nested plugin table, a key with a dash, a string with a non-BMP character (`"pragma: no cover 🙈"` in `exclude_also`), and a string containing U+007F (DEL) | exit 0; round-trips |
@@ -958,9 +977,9 @@ Stages, in run order (V4 first: it is the baseline V1 is compared with):
   - `test` green; no testmon step executed (all four `skipped` in `gh run view --json jobs`);
   - outputs line `testmon-selected=false testmon-line-coverage=false`;
   - `coverage.json` with `meta.branch_coverage == true`; `coverage-gates` running and green.
-  Keep its passed/failed/skipped counts (pytest's final line in `gh run view --log`) and its
-  `coverage.json` `files` key set (`gh run download <id> -n reports`, `jq -S '.files | keys'`)
-  as the baseline. It is a branch-coverage whole-suite run of the scratch tree. The only
+  Keep its passed/failed/skipped counts (pytest's final line in `gh run view --log`) as the
+  baseline. **Corrected:** its `files` key set is no longer a baseline. The line-coverage check
+  is the local comparison in V1. It is a branch-coverage whole-suite run of the scratch tree. The only
   differences are the two removed inputs and the scratch job; `pytest-testmon` is installed
   but inactive without its flags (§3.3). Any existing caller run on `@v2` is also unaffected by
   construction (§4.7).
@@ -975,11 +994,13 @@ Stages, in run order (V4 first: it is the baseline V1 is compared with):
     `--cov-fail-under=0`;
   - the same passed/failed/skipped counts as V4. The coverage total differs by design
     (line-only vs combined);
-  - from the V1 `reports` artifact: `coverage.json` has `meta.branch_coverage == false`. Its
-    `files` key set equals V4's (`diff` of the two `jq -S '.files | keys'` outputs is empty).
-    This is the check that the derived config reproduces `source` and every other selection
-    setting (tracker item 4). A difference means a key was dropped or a path resolved
-    differently; stop and debug;
+  - from the V1 `reports` artifact: `coverage.json` has `meta.branch_coverage == false`;
+  - the line-coverage check replaces the earlier `files` key-set comparison, which could not
+    see dropped lines. For every file, the testmon record run's `executed_lines` set and
+    `summary.covered_lines` equal those of a non-testmon run of the same tree through the same
+    derived config, and both runs have the same file set. A plain V4 run is a branch run, so
+    the comparison runs on the real suite locally as
+    `docs/specs/2026-12-17-testmon-coverage-source.md` §5.3. Any difference: stop and debug;
   - outputs line `testmon-selected=false testmon-line-coverage=true`; `coverage-gates` skipped;
   - `gh api repos/KayGHD/marginalia/actions/caches --jq '.actions_caches[] | select(.key|startswith("kayghd-testmon-"))'`
     lists one entry, with `ref` `refs/heads/ci/testmon-pilot` and the key's date today.
@@ -1039,16 +1060,16 @@ Close the draft PRs, delete the four branches and delete the scratch cache entry
 | # | Question | Resolution |
 |---|---|---|
 | 1 | Does `workflow_dispatch --ref ci/testmon-pilot` work when `main`'s `test.yml` has no `workflow_dispatch` trigger? The docs require the workflow "in the default branch" and do not say which ref's triggers count (§3.6). | Resolved by V1: the dispatch was accepted with no 422 (marginalia run 49768525094, `verify-steps.md` step 1). |
-| 2 | Do pytest-cov and testmon together change the coverage result on a recording run? | Superseded by Q-D/D1. They cannot run together under branch coverage at all (§3.3). Testmon runs are line-only by design, so the total is not compared. V1 compares the measured file set instead. |
+| 2 | Do pytest-cov and testmon together change the coverage result on a recording run? | Superseded by Q-D/D1. They cannot run together under branch coverage at all (§3.3). Testmon runs are line-only by design, so the total is not compared with a branch run. **Corrected:** yes, they do change it. With a package-name `source`, pytest-testmon's `forward_lines` (`cov._should_trace(file, None)`, no frame) drops every line run inside a test body. With directory sources the record run matches a non-testmon line-only run file by file. The check is per-file `executed_lines` and covered counts, not the file set (`docs/specs/2026-12-17-testmon-coverage-source.md` §5.3). |
 | 3 | Does testmon's exit-5→0 conversion (§3.3) hold under xdist `-n 8` when zero tests are selected? | `[unspiked — risk]`. It is not on V2's path (V2 selects some tests). If a selected run with zero tests fails with exit 5, the fix is in `decide`/the workflow, as a follow-up finding. |
 | 4 | `.testmondata` size on the pilot | Measured in V1 (`size_in_bytes`). The research's 635 MB rust-cache warning (brief §4) is about size, not mechanism. |
 | 5 | Field name `selection` vs #20's `suite` | Settled by #20: merged `841d844` ships `selection` (`skip-if-tested.sh:108`, `:345-346`). The remaining reconcile is the record-time selection value (§4.6, §4.9). |
 | 6 | Changed-file source | Resolved: `git diff HEAD^1 HEAD` after a depth-2 fetch (§4.3 step 6). |
 | 7 | Additive check | Resolved: rebaseline with an exact allow-list (§4.7). |
 | 8 | (Resolved by V1: `Locate`/`Check out the shared scripts` passed on remote-gpu, `verify-steps.md` step 2.) Does the marginalia runner on remote-gpu provide `job.workflow_sha`/`job.workflow_repository`? `testmon` turns on `Locate this workflow's commit`, which fails the job when either is empty (`python-test.yml:162-172`). No python-test caller sets native inputs today, so this is unexercised there (#20 spec §4.5 says the same). | `[unspiked — risk]`. V1 shows it: the `Locate` step logs `shared scripts: KayGHD/KayGHD@<40 hex>`. If it fails with `job.workflow_repository='' job.workflow_sha=''`, stop. The remedy is a runner update on remote-gpu that provides the `job` context fields, an operator task. Testmon is not usable on that runner until then, and the spec does not add a fallback. |
-| 9 | How do testmon runs measure coverage, given that pytest-testmon refuses branch coverage? | Resolved by the user (Q-D = D1): line-only through a derived config (§4.3a), floor and ratchet off on testmon runs (§4.5), and a second output `testmon-line-coverage` (§4.1). Mechanism spiked (§3.3, §3.8); real-suite check in V1/V2. |
+| 9 | How do testmon runs measure coverage, given that pytest-testmon refuses branch coverage? | Resolved by the user (Q-D = D1): line-only through a derived config (§4.3a), floor and ratchet off on testmon runs (§4.5), and a second output `testmon-line-coverage` (§4.1). Mechanism spiked (§3.3, §3.8); real-suite check in V1/V2. **Corrected:** the measurement is usable only with the derived config naming package sources by directory (`docs/specs/2026-12-17-testmon-coverage-source.md`). |
 | 10 | Does testmon tolerate coverage's `patch = ["subprocess"]` (parsim)? | Toy probe passes (§3.8: both runs complete and record the subprocess-only line). It is not refused. `[unspiked on parsim — risk]`: parsim is not the pilot. Its adoption runs one record run first, and a `TestmonException` or missing subprocess coverage there is a finding for that adoption, not for this change. |
-| 11 | Does the derived config reproduce the plain run's measured file set on a real suite? | `[unspiked on a real suite — risk]`. Toy spike matches (§3.8). V1's `files` key-set comparison settles it for marginalia. |
+| 11 | Does the derived config reproduce the plain run's measured file set on a real suite? | `[unspiked on a real suite — risk]`. Toy spike matches (§3.8). V1's `files` key-set comparison settles it for marginalia. **Corrected:** the file set matched (164 = 164), but the lines did not. A file-set check cannot see dropped lines. The settling check is the per-file executed-line and covered-count comparison against a non-testmon run through the same derived config (`docs/specs/2026-12-17-testmon-coverage-source.md` §5.3). A probe on marginalia's real suite with a hand-written `source = ["src/marginalia"]` matched: 169 files, 24,691 of 25,325 lines, no per-file difference. The settling check, through the patched script's config, is that spec's §5.3. It ran on marginalia's real suite and passed: a no-testmon run and a `--testmon --testmon-noselect -n 8` run each measured 169 files and 24,721 of 25,343 lines, with identical per-file executed lines. The reference run with the package-name config matched too. |
 
 ## 8. Build sequence
 

@@ -437,16 +437,20 @@ assert_decision() {
   assert_eq "$6" "$(<"$GITHUB_STEP_SUMMARY")" "$1 summary"
 }
 
-# decide_ws [CMD...]: a workspace with the job venv stub, a coverage pyproject and CMD run in it.
+# decide_ws [CMD...]: a workspace with the job venv stub, a coverage pyproject whose source is
+# the directory pkg, and CMD run in it.
 decide_ws() {
   mk_venv_stub
   printf '[tool.coverage.run]\nsource = ["pkg"]\nbranch = true\n' >pyproject.toml
+  mkdir -p pkg
   "$@"
 }
 
-# assert_derived ID: the derived config parses to the pyproject's table with branch off.
+# assert_derived ID [JSON]: the derived config parses to JSON, by default the pyproject's table
+# with branch off.
 assert_derived() {
-  assert_eq '{"tool": {"coverage": {"run": {"source": ["pkg"], "branch": false}}}}' \
+  local pkg_doc='{"tool": {"coverage": {"run": {"source": ["pkg"], "branch": false}}}}'
+  assert_eq "${2:-$pkg_doc}" \
     "$(python3 -c 'import json,sys,tomllib; print(json.dumps(tomllib.load(open(sys.argv[1],"rb"))))' \
       "$RUNNER_TEMP/kayghd-testmon/coverage.toml")" "$1 derived config"
 }
@@ -659,6 +663,38 @@ run_decide MODE=bogus
 assert_decision D9b false full false "" "testmon: whole suite — no plan"
 teardown_sandbox
 
+# D10 a package source is derived as its workspace directory
+setup_sandbox
+decide_ws rmdir pkg
+mkdir -p src/pkg && : >src/pkg/__init__.py
+run_decide MODE=record "PYTHONPATH=$SANDBOX/ws/src"
+assert_decision D10 false full true "--testmon-noselect $(cfg_args)" \
+  "testmon: recording run, whole suite; $LC_NOTE"
+assert_derived D10 '{"tool": {"coverage": {"run": {"source": ["src/pkg"], "branch": false}}}}'
+teardown_sandbox
+
+# D11 a record run whose package source does not resolve fails loud
+setup_sandbox
+decide_ws
+printf '[tool.coverage.run]\nsource = ["kayghd_absent_pkg"]\nbranch = true\n' >pyproject.toml
+run_decide MODE=record
+assert_eq 1 "$RC" "D11 exit"
+assert_contains "$OUT" \
+  "::error::testmon: cannot derive a line-only coverage config: run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)" \
+  "D11 error"
+assert_eq "" "$(out_value pytest-args)" "D11 pytest-args"
+grep -q '^pytest-args=' "$GITHUB_OUTPUT" && fail "D11 wrote a pytest-args line"
+teardown_sandbox
+
+# D12 a select run whose package source does not resolve runs the whole suite
+setup_sandbox
+decide_ws touch .testmondata
+printf '[tool.coverage.run]\nsource = ["kayghd_absent_pkg"]\nbranch = true\n' >pyproject.toml
+run_decide MODE=select "MATCHED=${DPFX}20261208-1-1"
+assert_decision D12 false full false "" \
+  "testmon: whole suite — cannot derive a line-only coverage config: run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)"
+teardown_sandbox
+
 # assert_no_always_run ID: both always-run outputs are present and empty, in six output lines.
 assert_no_always_run() {
   assert_eq 6 "$(wc -l <"$GITHUB_OUTPUT")" "$1 output lines"
@@ -774,9 +810,32 @@ assert_eq '[--testmon-forceselect][--ignore=tests/test_g.py][-m][not slow][-rA]
   "$(cat "$SANDBOX/pytest-args.log")" "S3 pytest argv"
 teardown_sandbox
 
-# run_lcc: line-coverage-config.py on ws/pyproject.toml, writing $SANDBOX/out/coverage.toml.
+# run_lcc [VAR=VAL...]: line-coverage-config.py on ws/pyproject.toml, writing
+# $SANDBOX/out/coverage.toml, with each VAR=VAL in its environment.
 run_lcc() {
-  run_capture python3 "$LCC" pyproject.toml "$SANDBOX/out/coverage.toml"
+  run_capture env "$@" python3 "$LCC" pyproject.toml "$SANDBOX/out/coverage.toml"
+}
+
+# mk_pkg DIR...: each DIR as a regular package with an empty __init__.py.
+mk_pkg() {
+  local dir
+  for dir; do
+    mkdir -p "$dir" && : >"$dir/__init__.py"
+  done
+}
+
+# assert_out ID JSON: the out file parses to exactly the document JSON, key order ignored.
+assert_out() {
+  local want got
+  want=$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1]), sort_keys=True))' "$2")
+  got=$(python3 -c 'import json,sys,tomllib; print(json.dumps(tomllib.load(open(sys.argv[1],"rb")), sort_keys=True))' \
+    "$SANDBOX/out/coverage.toml")
+  assert_eq "$want" "$got" "$1 out file"
+}
+
+# assert_no_out ID: no out file was written.
+assert_no_out() {
+  [[ ! -e $SANDBOX/out/coverage.toml ]] || fail "$1 out file written"
 }
 
 # assert_roundtrip ID: the out file is exactly {"tool": {"coverage": X}}, X being the input's
@@ -798,7 +857,7 @@ PY
     fail "$1 does not round-trip"
 }
 
-# C1 marginalia's shape
+# C1 marginalia's shape: the package source is named by its directory
 setup_sandbox
 cat >pyproject.toml <<'EOF'
 [tool.coverage.run]
@@ -810,13 +869,16 @@ fail_under = 96.5
 precision = 2
 include_namespace_packages = true
 EOF
-run_lcc
+mk_pkg src/marginalia
+S=$SANDBOX/ws/src
+run_lcc "PYTHONPATH=$S"
 assert_eq 0 "$RC" "C1 exit"
-assert_roundtrip C1
+assert_out C1 '{"tool": {"coverage": {"run": {"source": ["src/marginalia"], "branch": false},
+  "report": {"fail_under": 96.5, "precision": 2, "include_namespace_packages": true}}}}'
 assert_eq 96.5 "$(python3 -c 'import tomllib,sys; print(tomllib.load(open(sys.argv[1],"rb"))["tool"]["coverage"]["report"]["fail_under"])' "$SANDBOX/out/coverage.toml")" "C1 fail_under"
 teardown_sandbox
 
-# C2 parsim's shape
+# C2 parsim's shape: the package source is named by its directory, other keys kept
 setup_sandbox
 cat >pyproject.toml <<'EOF'
 [tool.coverage.run]
@@ -830,9 +892,13 @@ fail_under = 90
 precision = 2
 include_namespace_packages = true
 EOF
-run_lcc
+mk_pkg src/parsim
+S=$SANDBOX/ws/src
+run_lcc "PYTHONPATH=$S"
 assert_eq 0 "$RC" "C2 exit"
-assert_roundtrip C2
+assert_out C2 '{"tool": {"coverage": {
+  "run": {"source": ["src/parsim"], "branch": false, "parallel": true, "patch": ["subprocess"]},
+  "report": {"fail_under": 90, "precision": 2, "include_namespace_packages": true}}}}'
 teardown_sandbox
 
 # C3 governalia's shape
@@ -846,6 +912,7 @@ branch = true
 fail_under = 95
 precision = 2
 EOF
+mkdir -p src/governalia
 run_lcc
 assert_eq 0 "$RC" "C3 exit"
 assert_roundtrip C3
@@ -879,6 +946,7 @@ ratio = 1e-3
 opt = "v"
 items = [{a = 1, b = "x"}, {a = 2, b = "y"}]
 EOF
+mkdir pkg
 run_lcc
 assert_eq 0 "$RC" "C4 exit"
 assert_roundtrip C4
@@ -897,6 +965,7 @@ teardown_sandbox
 # C6 run.branch already false
 setup_sandbox
 printf '[tool.coverage.run]\nbranch = false\nsource = ["a"]\n' >pyproject.toml
+mkdir a
 run_lcc
 assert_eq 0 "$RC" "C6 exit"
 assert_roundtrip C6
@@ -1058,6 +1127,366 @@ run_lcc
 assert_eq 1 "$RC" "C21 exit"
 assert_eq "tool is not a table" "$OUT" "C21 stderr"
 [[ ! -e $SANDBOX/out/coverage.toml ]] || fail "C21 out file written"
+teardown_sandbox
+
+# assert_refusal ID MESSAGE: exit 1, exactly MESSAGE on stderr, no out file.
+assert_refusal() {
+  assert_eq 1 "$RC" "$1 exit"
+  assert_eq "$2" "$OUT" "$1 stderr"
+  assert_no_out "$1"
+}
+
+# assert_outside_refusal ID ENTRY KIND PATH: exit 1, one line `run.source: ENTRY resolves to
+# <realpath>, KIND (install the project editable)` whose realpath contains PATH, no out file.
+assert_outside_refusal() {
+  assert_eq 1 "$RC" "$1 exit"
+  [[ $OUT == "run.source: $2 resolves to "*", $3 (install the project editable)" ]] ||
+    fail "$1 stderr: [$OUT]"
+  assert_contains "$OUT" "$4" "$1 resolved path"
+  assert_eq 1 "$(wc -l <<<"$OUT")" "$1 line count"
+  assert_no_out "$1"
+}
+
+# C22 penstock's shape: two packages and a directory, in their positions
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource = ["penstock", "_penstock_render", "scripts/dask_worker"]\nbranch = true\n' \
+  >pyproject.toml
+mk_pkg src/penstock src/_penstock_render
+mkdir -p scripts/dask_worker
+run_lcc "PYTHONPATH=$S"
+assert_eq 0 "$RC" "C22 exit"
+assert_out C22 '{"tool": {"coverage": {"run": {"source": ["src/penstock", "src/_penstock_render",
+  "scripts/dask_worker"], "branch": false}}}}'
+teardown_sandbox
+
+# C23 flat layout: a package at the workspace top is a directory and stays as it is
+setup_sandbox
+printf '[tool.coverage.run]\nsource = ["pkg"]\nbranch = true\n' >pyproject.toml
+mk_pkg pkg
+run_lcc
+assert_eq 0 "$RC" "C23 exit"
+assert_out C23 '{"tool": {"coverage": {"run": {"source": ["pkg"], "branch": false}}}}'
+teardown_sandbox
+
+# C24 a name that does not import is refused
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource = ["kayghd_absent_pkg"]\nbranch = true\n' >pyproject.toml
+run_lcc "PYTHONPATH=$S"
+assert_refusal C24 \
+  "run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)"
+teardown_sandbox
+
+# C27 a namespace package is named by every portion, in import order
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource = ["ns"]\nbranch = true\n' >pyproject.toml
+mkdir -p src/ns lib2/ns
+: >src/ns/a.py
+: >lib2/ns/b.py
+run_lcc "PYTHONPATH=$S:$SANDBOX/ws/lib2"
+assert_eq 0 "$RC" "C27 exit"
+assert_out C27 '{"tool": {"coverage": {"run": {"source": ["src/ns", "lib2/ns"], "branch": false}}}}'
+teardown_sandbox
+
+# C28 a top-level module in the workspace stays as it is
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource = ["single"]\nbranch = true\n' >pyproject.toml
+mkdir -p src
+: >src/single.py
+run_lcc "PYTHONPATH=$S"
+assert_eq 0 "$RC" "C28 exit"
+assert_out C28 '{"tool": {"coverage": {"run": {"source": ["single"], "branch": false}}}}'
+teardown_sandbox
+
+# C29 a dotted module is refused
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource = ["rp.mod"]\nbranch = true\n' >pyproject.toml
+mk_pkg src/rp
+: >src/rp/mod.py
+run_lcc "PYTHONPATH=$S"
+assert_refusal C29 "run.source: rp.mod is a submodule, which testmon runs cannot measure by name"
+teardown_sandbox
+
+# C30 a package outside the workspace is refused
+setup_sandbox
+printf '[tool.coverage.run]\nsource = ["extpkg"]\nbranch = true\n' >pyproject.toml
+mk_pkg "$SANDBOX/outside/extpkg"
+run_lcc "PYTHONPATH=$SANDBOX/outside"
+assert_outside_refusal C30 extpkg "outside the workspace" /outside/extpkg
+teardown_sandbox
+
+# C33 a workspace reached through a symlink still names the package relative to it
+setup_sandbox
+printf '[tool.coverage.run]\nsource = ["pkg"]\nbranch = true\n' >pyproject.toml
+mk_pkg src/pkg
+ln -s "$SANDBOX/ws" "$SANDBOX/wslink"
+cd "$SANDBOX/wslink" || exit 1
+run_lcc "PYTHONPATH=$SANDBOX/wslink/src"
+assert_eq 0 "$RC" "C33 exit"
+assert_out C33 '{"tool": {"coverage": {"run": {"source": ["src/pkg"], "branch": false}}}}'
+teardown_sandbox
+
+# C34 a non-string entry, and a source that is not an array
+setup_sandbox
+printf '[tool.coverage.run]\nsource = [1]\nbranch = true\n' >pyproject.toml
+run_lcc
+assert_refusal "C34 entry" "run.source: 1 is not a string"
+printf '[tool.coverage.run]\nsource = "pkg"\nbranch = true\n' >pyproject.toml
+run_lcc
+assert_refusal "C34 array" "run.source is not an array"
+teardown_sandbox
+
+# C35 an entry with $ is refused before it is resolved
+setup_sandbox
+# shellcheck disable=SC2016  # a literal $ is the input under test
+printf '[tool.coverage.run]\nsource = ["$SRC/pkg"]\nbranch = true\n' >pyproject.toml
+run_lcc
+# shellcheck disable=SC2016  # a literal $ is the input under test
+assert_refusal C35 'run.source: $SRC/pkg contains $, which coverage expands from the environment'
+teardown_sandbox
+
+# C36 a built-in module has no source file
+setup_sandbox
+printf '[tool.coverage.run]\nsource = ["sys"]\nbranch = true\n' >pyproject.toml
+run_lcc
+assert_refusal C36 "run.source: sys has no source file"
+teardown_sandbox
+
+# C38 a rewritten path with $ is refused, naming that path
+setup_sandbox
+printf '[tool.coverage.run]\nsource = ["pkg"]\nbranch = true\n' >pyproject.toml
+# shellcheck disable=SC2016  # a literal $ is the input under test
+mk_pkg 'd$x/pkg'
+run_lcc "PYTHONPATH=$SANDBOX/ws/d\$x"
+# shellcheck disable=SC2016  # a literal $ is the input under test
+assert_refusal C38 \
+  'run.source: pkg resolves to d$x/pkg, which contains $, which coverage expands from the environment'
+teardown_sandbox
+
+# C39 a package in a sibling directory of the workspace is outside it
+setup_sandbox
+printf '[tool.coverage.run]\nsource = ["sibpkg"]\nbranch = true\n' >pyproject.toml
+mk_pkg "$SANDBOX/ws2/sibpkg"
+run_lcc "PYTHONPATH=$SANDBOX/ws2"
+assert_outside_refusal C39 sibpkg "outside the workspace" /ws2/sibpkg
+teardown_sandbox
+
+# C40 a package reached through a symlink in the workspace is judged by its real path
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource = ["lnpkg"]\nbranch = true\n' >pyproject.toml
+mk_pkg "$SANDBOX/outside/lnpkg"
+mkdir src && ln -s "$SANDBOX/outside/lnpkg" src/lnpkg
+run_lcc "PYTHONPATH=$S"
+assert_outside_refusal C40 lnpkg "outside the workspace" /outside/lnpkg
+teardown_sandbox
+
+# C41 an empty source stays empty
+setup_sandbox
+printf '[tool.coverage.run]\nsource = []\nbranch = true\n' >pyproject.toml
+run_lcc
+assert_eq 0 "$RC" "C41 exit"
+assert_roundtrip C41
+teardown_sandbox
+
+# C43 a flat-layout module of a project that is not installed does not import
+setup_sandbox
+printf '[tool.coverage.run]\nsource = ["mod"]\nbranch = true\n' >pyproject.toml
+: >mod.py
+run_lcc
+assert_refusal C43 "run.source: mod is not importable from the job venv (install the project editable)"
+teardown_sandbox
+
+# C44 a workspace venv: an editable-style install is rewritten, an installed copy is refused
+setup_sandbox
+python3 -m venv --without-pip .venv
+PURELIB=$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+mk_pkg "$PURELIB/vpkg" src/epkg
+printf '%s\n' "$SANDBOX/ws/src" >"$PURELIB/kayghd-test.pth"
+printf '[tool.coverage.run]\nsource = ["epkg"]\nbranch = true\n' >pyproject.toml
+run_capture .venv/bin/python "$LCC" pyproject.toml "$SANDBOX/out/coverage.toml"
+assert_eq 0 "$RC" "C44 (a) exit"
+assert_out "C44 (a)" '{"tool": {"coverage": {"run": {"source": ["src/epkg"], "branch": false}}}}'
+rm -rf "$SANDBOX/out"
+printf '[tool.coverage.run]\nsource = ["vpkg"]\nbranch = true\n' >pyproject.toml
+run_capture .venv/bin/python "$LCC" pyproject.toml "$SANDBOX/out/coverage.toml"
+assert_outside_refusal "C44 (b)" vpkg "an installed copy in the job venv" /.venv/lib/
+teardown_sandbox
+
+# C45 a package whose directory is the workspace itself is outside it, not rewritten to .
+setup_sandbox
+printf '[tool.coverage.run]\nsource = ["ws"]\nbranch = true\n' >pyproject.toml
+: >__init__.py
+run_lcc "PYTHONPATH=$SANDBOX"
+assert_outside_refusal C45 ws "outside the workspace" /ws
+teardown_sandbox
+
+# C25 a parent package that raises on import gives a one-line refusal, not a traceback
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource = ["boom.child"]\nbranch = true\n' >pyproject.toml
+mk_pkg src/boom/child
+printf 'raise RuntimeError("needs a GPU")\n' >src/boom/__init__.py
+run_lcc "PYTHONPATH=$S"
+assert_refusal C25 "run.source: cannot resolve boom.child: RuntimeError: needs a GPU"
+assert_not_contains "$OUT" Traceback "C25 no traceback"
+assert_eq 1 "$(wc -l <<<"$OUT")" "C25 line count"
+teardown_sandbox
+
+# C25b a parent package that calls sys.exit is refused, and its output is not seen
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource = ["ex.child"]\nbranch = true\n' >pyproject.toml
+mk_pkg src/ex/child
+printf 'import sys; sys.stderr.write("bye\\n"); sys.exit(3)\n' >src/ex/__init__.py
+run_lcc "PYTHONPATH=$S"
+assert_refusal C25b "run.source: cannot resolve ex.child: SystemExit: 3"
+teardown_sandbox
+
+# C25c what a parent package writes on import, buffered or not, does not reach the output
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource = ["noisy.child", "kayghd_absent_pkg"]\nbranch = true\n' \
+  >pyproject.toml
+mk_pkg src/noisy/child
+cat >src/noisy/__init__.py <<'EOF'
+import logging, os, sys
+print("out noise")
+sys.stderr.write("err noise\n")
+os.write(2, b"fd2 noise\n")
+logging.warning("log noise")
+sys.stderr.write("partial err")
+EOF
+run_lcc "PYTHONPATH=$S"
+assert_refusal C25c \
+  "run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)"
+teardown_sandbox
+
+# C25d a parent package that replaces sys.stdout does not silence the script
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource = ["so.child", "kayghd_absent_pkg"]\nbranch = true\n' \
+  >pyproject.toml
+mk_pkg src/so/child
+printf 'import sys; print("out noise"); sys.stdout = None\n' >src/so/__init__.py
+run_lcc "PYTHONPATH=$S"
+assert_refusal C25d \
+  "run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)"
+teardown_sandbox
+
+# C25e a parent package that replaces sys.stderr and then raises still gives the refusal
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource = ["se.child"]\nbranch = true\n' >pyproject.toml
+mk_pkg src/se/child
+printf 'import io, sys; sys.stderr = io.StringIO(); raise RuntimeError("needs a GPU")\n' \
+  >src/se/__init__.py
+run_lcc "PYTHONPATH=$S"
+assert_refusal C25e "run.source: cannot resolve se.child: RuntimeError: needs a GPU"
+teardown_sandbox
+
+# C25f a parent package that closes sys.stdout does not silence the script
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource = ["sc.child", "kayghd_absent_pkg"]\nbranch = true\n' \
+  >pyproject.toml
+mk_pkg src/sc/child
+printf 'import sys; print("out noise"); sys.stdout.close()\n' >src/sc/__init__.py
+run_lcc "PYTHONPATH=$S"
+assert_refusal C25f \
+  "run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)"
+teardown_sandbox
+
+# C25g a parent package that closes sys.stderr does not silence the script
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource = ["sg.child", "kayghd_absent_pkg"]\nbranch = true\n' \
+  >pyproject.toml
+mk_pkg src/sg/child
+printf 'import sys; sys.stderr.write("partial err"); sys.stderr.close()\n' >src/sg/__init__.py
+run_lcc "PYTHONPATH=$S"
+assert_refusal C25g \
+  "run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)"
+teardown_sandbox
+
+# C26 a dotted package is named by its directory, and its parent's import writes no bytecode
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource = ["rp.sub"]\nbranch = true\n' >pyproject.toml
+mk_pkg src/rp src/rp/sub
+run_lcc "PYTHONPATH=$S"
+assert_eq 0 "$RC" "C26 exit"
+assert_out C26 '{"tool": {"coverage": {"run": {"source": ["src/rp/sub"], "branch": false}}}}'
+[[ ! -e src/rp/__pycache__ ]] || fail "C26 src/rp/__pycache__ written"
+teardown_sandbox
+
+# C31 source_pkgs entries move into source, after its own entries; other keys stay
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource_pkgs = ["pkg"]\nsource = ["scripts/w"]\nsource_dirs = ["lib"]\ninclude = ["src/*"]\nbranch = true\n' >pyproject.toml
+mk_pkg src/pkg
+mkdir -p scripts/w lib
+run_lcc "PYTHONPATH=$S"
+assert_eq 0 "$RC" "C31 exit"
+assert_out C31 '{"tool": {"coverage": {"run": {"source": ["scripts/w", "src/pkg"], "source_dirs": ["lib"], "include": ["src/*"], "branch": false}}}}'
+teardown_sandbox
+
+# C32 a top-level module stays in source_pkgs; a package moves into a new source
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource_pkgs = ["pkg", "single"]\nbranch = true\n' >pyproject.toml
+mk_pkg src/pkg
+: >src/single.py
+run_lcc "PYTHONPATH=$S"
+assert_eq 0 "$RC" "C32 exit"
+assert_out C32 '{"tool": {"coverage": {"run": {"source_pkgs": ["single"], "source": ["src/pkg"], "branch": false}}}}'
+teardown_sandbox
+
+# C37 a source_pkgs entry that is not importable is refused under its own key
+setup_sandbox
+printf '[tool.coverage.run]\nsource_pkgs = ["kayghd_absent_pkg"]\nbranch = true\n' >pyproject.toml
+run_lcc
+assert_refusal C37 \
+  "run.source_pkgs: kayghd_absent_pkg is not importable from the job venv (install the project editable)"
+teardown_sandbox
+
+# C42 a source_pkgs entry that is only a directory is not importable: no directory shortcut
+setup_sandbox
+printf '[tool.coverage.run]\nsource_pkgs = ["scripts/w"]\nbranch = true\n' >pyproject.toml
+mkdir -p scripts/w
+run_lcc
+assert_refusal C42 \
+  "run.source_pkgs: scripts/w is not importable from the job venv (install the project editable)"
+teardown_sandbox
+
+# C46 a source_pkgs package writes no bytecode while resolved
+setup_sandbox
+S=$SANDBOX/ws/src
+printf '[tool.coverage.run]\nsource_pkgs = ["rp.sub"]\nbranch = true\n' >pyproject.toml
+mk_pkg src/rp src/rp/sub
+run_lcc "PYTHONPATH=$S"
+assert_eq 0 "$RC" "C46 exit"
+assert_out C46 '{"tool": {"coverage": {"run": {"source": ["src/rp/sub"], "branch": false}}}}'
+[[ ! -e src/rp/__pycache__ ]] || fail "C46 src/rp/__pycache__ written"
+teardown_sandbox
+
+# C47 a top-level module outside the workspace is refused
+setup_sandbox
+printf '[tool.coverage.run]\nsource = ["extmod"]\nbranch = true\n' >pyproject.toml
+mkdir -p "$SANDBOX/outside" && : >"$SANDBOX/outside/extmod.py"
+run_lcc "PYTHONPATH=$SANDBOX/outside"
+assert_outside_refusal C47 extmod "outside the workspace" /outside/extmod.py
+teardown_sandbox
+
+# C48 a path entry that is not a directory is refused as neither a directory nor a name
+setup_sandbox
+printf '[tool.coverage.run]\nsource = ["src/gone"]\nbranch = true\n' >pyproject.toml
+run_lcc
+assert_refusal C48 "run.source: src/gone is neither a directory nor an importable name"
 teardown_sandbox
 
 finish
