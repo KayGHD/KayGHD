@@ -259,9 +259,12 @@ workspace when its `realpath` equals the workspace or starts with workspace + `/
    `run.source: cannot resolve <entry>: <ExceptionType>: <message on one line>`. `None` →
    `run.source: <entry> is not importable from the job venv (install the project editable)`.
    During the call, file descriptors 1 and 2 point at `/dev/null` (saved with `os.dup`, set
-   with `os.dup2`, restored in a `finally`), so whatever an imported parent prints, logs or
-   writes at the C level never reaches the script's stderr, and the refusal stays the one
-   line `derive_config` reads (`testmon.sh:245-249`). Spike (this session,
+   with `os.dup2`, restored in a `finally`). The script calls `sys.stdout.flush()` and
+   `sys.stderr.flush()` before it points them at `/dev/null` and again before it restores
+   them. Without the second flush, text an import buffered in `sys.stdout` (block-buffered when
+   stdout is a pipe, as under `derive_config` and `run_capture`) is written after the restore
+   and leaks. With both flushes, whatever an imported parent prints, logs or writes at the C
+   level never reaches the script's output, and the refusal stays the one line `derive_config` reads (`testmon.sh:245-249`). Spike (this session,
    `/tmp/spec27/s4.py`, host `python3`): a parent that prints, writes to `sys.stderr`, writes
    to fd 2 with `os.write` and calls `logging.warning` gave no output, and a parent calling
    `sys.exit(3)` came back as `SystemExit: 3`.
@@ -424,7 +427,7 @@ New cases (`source` means `[tool.coverage.run] source`; `branch = true` in every
 | C24 | `source = ["kayghd_absent_pkg"]` | exit 1; stderr exactly `run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)`; no out file |
 | C25 | `source = ["boom.child"]`; `mk_pkg src/boom/child`; `src/boom/__init__.py` holds `raise RuntimeError("needs a GPU")` | exit 1; stderr exactly `run.source: cannot resolve boom.child: RuntimeError: needs a GPU`; one line; no `Traceback`; no out file |
 | C25b | `source = ["ex.child"]`; `mk_pkg src/ex/child`; `src/ex/__init__.py` writes `bye` to `sys.stderr` then calls `sys.exit(3)` | exit 1; stderr exactly `run.source: cannot resolve ex.child: SystemExit: 3`; no out file |
-| C25c | `source = ["noisy.child", "kayghd_absent_pkg"]`; `mk_pkg src/noisy/child`; `src/noisy/__init__.py` runs `print("out noise")`, `sys.stderr.write("err noise\n")`, `os.write(2, b"fd2 noise\n")`, `logging.warning("log noise")` | exit 1; stdout+stderr exactly `run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)` (no noise line) |
+| C25c | `source = ["noisy.child", "kayghd_absent_pkg"]`; `mk_pkg src/noisy/child`; `src/noisy/__init__.py` runs `print("out noise")`, `sys.stderr.write("err noise\n")`, `os.write(2, b"fd2 noise\n")`, `logging.warning("log noise")` | exit 1; stdout+stderr exactly `run.source: kayghd_absent_pkg is not importable from the job venv (install the project editable)` (no noise line; stdout is a pipe under `run_capture`, so a missing flush before the restore leaks `out noise` and fails the case) |
 | C26 | dotted package: `source = ["rp.sub"]`; `mk_pkg src/rp src/rp/sub` | exit 0; `run.source` = `["src/rp/sub"]`; no `src/rp/__pycache__` afterwards |
 | C27 | namespace package: `source = ["ns"]`; `src/ns/a.py` and `lib2/ns/b.py` (no `__init__.py`); `PYTHONPATH=$S:$SANDBOX/ws/lib2` | exit 0; `run.source` = `["src/ns", "lib2/ns"]` |
 | C28 | top-level module: `source = ["single"]`; `src/single.py` | exit 0; `run.source` = `["single"]` |
@@ -537,7 +540,7 @@ Any difference: stop, keep `$W`, and debug before merge. Delete `$W` afterwards.
 | 4 | Namespace package with several locations | Rewritten to every portion inside the workspace. The never-imported-file difference is documented (§4.2, C27). |
 | 5 | Single-module source | A top-level module is left as is, since it is forwarded (§3.7, C28). A submodule is refused (C29). A built-in is refused (C36). |
 | 6 | Package resolving outside the workspace | Refused, because testmon omits `site-packages`, so an absolute path would not fix the count (§3.5, §3.7, C30). |
-| 7 | Importable only through pytest's `pythonpath` or rootdir insertion | Refused as not importable. A flat layout is a directory already (§4.2, C23, C24). |
+| 7 | Importable only through pytest's `pythonpath` or rootdir insertion | Refused as not importable. A flat-layout *package* is a directory already (C23). A flat-layout top-level module of an uninstalled project is refused, with the remedy to install it editable (§4.2, C24). |
 | 8 | `source_pkgs` / `source_dirs` | `source_pkgs` is the same bug (§3.7) and gets the same rewrite, into `source` (§4.1 step 6, C31, C32, C37). `source_dirs` and `include` are matched by path and left alone (§4.1). |
 | 9 | `include_namespace_packages` unchanged? | Yes for regular packages: same directory walk and flag (§3.6). Toy (§3.7) and the real-suite never-executed list (§5.3 check 4). |
 | 10 | Effect on current callers | None on `@v2` (no testmon). marginalia's SHA pin is unaffected until it bumps, and its source resolves (§3.8). |
@@ -561,3 +564,5 @@ s5: applied — §5.3 intro: criterion is identical counts across the three runs
 s6: applied — `2026-12-16-testmon-selection.md` §7 row 11 reworded as a hand-written-config probe, §5.3 check pending
 s7: applied — §3.4 citation `:1054-1061`
 s8: applied — §4.2 pythonpath bullet names the flat-layout top-level module case; refusal remedy `(install the project editable)` on the not-importable message (§4.1 step 3, C24, C37, D11, D12) and the README bullet (§4.3)
+r2-N1: applied — §4.1 step 3: flush `sys.stdout` and `sys.stderr` before the redirect and before the restore; C25c states why it fails without the flush
+r2-row7: applied — §7 row 7 narrowed to flat-layout packages; the top-level module case is refused (§4.2)
