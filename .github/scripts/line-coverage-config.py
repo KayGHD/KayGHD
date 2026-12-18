@@ -17,6 +17,7 @@ Requires Python 3.11 or later (tomllib).
 """
 
 import configparser
+import contextlib
 import functools
 import importlib.machinery
 import importlib.util
@@ -140,24 +141,31 @@ def find_spec_quietly(name: str) -> importlib.machinery.ModuleSpec | None:
     """`importlib.util.find_spec(name)` with file descriptors 1 and 2 on /dev/null.
 
     Whatever the imported parents of name write through `sys.stdout`, `sys.stderr` or straight
-    to those descriptors is discarded; both streams are flushed before the redirect and again
-    before the descriptors are restored. Exceptions propagate after the restore.
+    to those descriptors is discarded: the stream objects in place on entry are flushed before
+    the redirect and again before the descriptors are restored. On every exit, the descriptors
+    and the `sys.stdout` and `sys.stderr` objects are put back as they were on entry, even when
+    a parent replaced or closed a stream. Exceptions, a failing flush among them, propagate
+    after the restore.
     """
-    sys.stdout.flush()
-    sys.stderr.flush()
-    saved = [os.dup(1), os.dup(2)]
-    devnull = os.open(os.devnull, os.O_WRONLY)
-    try:
+    streams = (sys.stdout, sys.stderr)
+    for stream in streams:
+        stream.flush()
+    # Callbacks run last-registered first: flush, put the stream objects back, restore the
+    # descriptors, close the copies. Each runs even when an earlier one raises.
+    with contextlib.ExitStack() as restore:
+        for fd in (1, 2):
+            copy = os.dup(fd)
+            restore.callback(os.close, copy)
+            restore.callback(os.dup2, copy, fd)
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        restore.callback(os.close, devnull)
+        restore.callback(setattr, sys, "stderr", streams[1])
+        restore.callback(setattr, sys, "stdout", streams[0])
+        for stream in reversed(streams):
+            restore.callback(stream.flush)
         os.dup2(devnull, 1)
         os.dup2(devnull, 2)
         return importlib.util.find_spec(name)
-    finally:
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os.dup2(saved[0], 1)
-        os.dup2(saved[1], 2)
-        for fd in (*saved, devnull):
-            os.close(fd)
 
 
 def resolve(entry: str, key: str, workspace: str) -> list[str] | None:
