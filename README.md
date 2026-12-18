@@ -196,7 +196,7 @@ Contract: the caller runs `python-test.yml` with `coverage` on in an earlier job
 
 Check name: a caller job with id `coverage-gates` calling this workflow reports the check as `coverage-gates / gate`. Required-check lists and branch-protection rules name that string.
 
-Exit codes of the script, and so of the `Coverage gates` step: `0` pass, `1` a gate failed, `2` an input could not be read (a missing `coverage.json` because the test job uploaded no `reports`, an unreadable `pyproject.toml`, a missing `fail_under` on a run that ratchets).
+Exit codes of the script, and so of the `Coverage gates` step: `0` pass, `1` a gate failed, `2` an input could not be read (a missing `coverage.json` because the test job uploaded no `reports`, an unreadable `pyproject.toml`, a missing `fail_under` on a run that ratchets). The step itself also exits `1`, before the script runs, when `testmon-line-coverage` is not `'true'`, `'false'` or empty.
 
 `--no-ratchet` on testmon runs: when `testmon-line-coverage` is `'true'` (record and selected runs), the report is line-only, so the step passes `--no-ratchet`. The script then neither reads `fail_under` nor checks the floor, the summary shows the floor as `not checked`, and diff coverage still runs. A `pyproject.toml` that cannot be read as TOML is still an input error. Every other run keeps the floor check.
 

@@ -1,6 +1,7 @@
 name: Coverage Gates (shared)
 
-# Reusable coverage-gate workflow. Pin callers to a tag (e.g. @v2), not @main.
+# Reusable coverage-gate workflow. Pin callers to a commit SHA that contains this
+# file (no existing tag does), not @main.
 #
 # Contract: the caller runs python-test.yml in an earlier job of the same workflow
 # run, which uploads the `reports` artifact this job reads, and the repo's
@@ -112,7 +113,8 @@ jobs:
           enable-cache: false
 
       # Exit status is coverage_gate.py's: 0 pass, 1 a gate failed, 2 an input could
-      # not be read.
+      # not be read. The step itself also exits 1, before the script runs, when
+      # testmon-line-coverage is not 'true', 'false' or empty.
       - name: Coverage gates
         env:
           EVENT_NAME: ${{ github.event_name }}
