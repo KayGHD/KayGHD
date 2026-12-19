@@ -31,8 +31,15 @@
 # coverage-gates.yml job `gate` carries both shared steps equal, key for key except `if`,
 # to python-test.yml's, and neither carries an `if`. Its steps are ordered: the workspace
 # checkout (the first step, `actions/checkout@v7`, unnamed), "Locate this workflow's
-# commit", "Check out the shared scripts", "Download the test job's reports", then
-# "Coverage gates", which is the last step.
+# commit", "Check out the shared scripts", "Move the shared scripts out of the workspace",
+# "Download the test job's reports", then "Coverage gates", which is the last step.
+# Each of the five jobs (python-test.yml `test`, rust-pyo3.yml `rust` and `python`,
+# python-lint.yml `lint`, coverage-gates.yml `gate`) carries one "Move the shared scripts
+# out of the workspace" step, immediately after "Check out the shared scripts", equal key
+# for key except `if` to the MOVE_STEP contract pinned in this file; its `if` equals that
+# job's checkout `if`. In coverage-gates.yml the step carries no `if`.
+# No step of any job of the four workflows has a `run` that names `.kayghd-ci/`: the
+# scripts are called at "$RUNNER_TEMP/kayghd-ci/.github/scripts/<file>".
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -130,6 +137,30 @@ def step_names(job):
     return [step.get("name") for step in job.get("steps") or []]
 
 
+def check_move(where, job):
+    """The job's move step: one copy, right after the checkout, equal to MOVE_STEP but for `if`."""
+    steps = job.get("steps") or []
+    moves = [i for i, s in enumerate(steps) if s.get("name") == MOVE]
+    if not moves:
+        failures.append(f"{where} has no step {MOVE!r}")
+        return
+    if len(moves) > 1:
+        failures.append(f"{where} must have exactly one step {MOVE!r}")
+        return
+    step = steps[moves[0]]
+    checkouts = [i for i, s in enumerate(steps) if s.get("name") == CHECKOUT]
+    if checkouts and moves[0] != checkouts[0] + 1:
+        failures.append(f"{where} step {MOVE!r} must come immediately after {CHECKOUT!r}")
+    got = {k: v for k, v in step.items() if k != "if"}
+    if got != MOVE_STEP:
+        failures.append(
+            f"{where} step {MOVE!r} differs from the contract: "
+            f"expected {MOVE_STEP!r}, got {got!r}"
+        )
+    if checkouts and step.get("if") != steps[checkouts[0]].get("if"):
+        failures.append(f"{where} step {MOVE!r} if must equal its {CHECKOUT!r} if")
+
+
 def check_order(where, job, before):
     """Fail unless NATIVE_ENV sits after CHECKOUT and before the step named `before`."""
     names = step_names(job)
@@ -223,6 +254,11 @@ REPUBLISH_STEP = {
         "if-no-files-found": "error",
     },
 }
+MOVE = "Move the shared scripts out of the workspace"
+MOVE_STEP = {
+    "name": MOVE,
+    "run": 'rm -rf "${RUNNER_TEMP:?}/kayghd-ci"\nmv .kayghd-ci "$RUNNER_TEMP/kayghd-ci"\n',
+}
 # The env keys that differ per job, by step name.
 PER_JOB_ENV = {FIND: ("TESTED_JOB",), RECORD: ("TESTED_JOB", "REPORTS_ID", "SELECTION")}
 
@@ -278,6 +314,7 @@ for file_name, jobs in (
 ):
     for job_id, job in jobs.items():
         where = f"{file_name} job {job_id!r}"
+        check_move(where, job)
         have = new_steps(job)
         for name in NEW_STEPS:
             if name not in have:
@@ -325,7 +362,7 @@ else:
                 f"expected {reference[name]!r}, got {gate_copies[name]!r}"
             )
     for step in gate_steps:
-        if step.get("name") in SHARED and "if" in step:
+        if step.get("name") in SHARED + (MOVE,) and "if" in step:
             failures.append(
                 f"coverage-gates.yml job 'gate' step {step['name']!r} must have no if, "
                 f"got {step['if']!r}"
@@ -333,7 +370,8 @@ else:
     DOWNLOAD_REPORTS = "Download the test job's reports"
     GATES = "Coverage gates"
     gate_names = step_names(gate_job)
-    chain = [SHARED[0], SHARED[1], DOWNLOAD_REPORTS, GATES]
+    check_move("coverage-gates.yml job 'gate'", gate_job)
+    chain = [SHARED[0], SHARED[1], MOVE, DOWNLOAD_REPORTS, GATES]
     missing = [n for n in chain if n not in gate_names]
     for n in missing:
         failures.append(f"coverage-gates.yml job 'gate' has no step {n!r}")
@@ -358,6 +396,21 @@ for where, env in [("rust-pyo3.yml", rust_doc.get("env"))] + [
         for key in env:
             if str(key).startswith("MATURIN_"):
                 failures.append(f"{where} env sets {key}: it comes from maturin-env.sh")
+
+for file_name, doc in (
+    ("python-test.yml", py_doc),
+    ("rust-pyo3.yml", rust_doc),
+    ("python-lint.yml", lint_doc),
+    ("coverage-gates.yml", gates_doc),
+):
+    for job_id, job in (doc.get("jobs") or {}).items():
+        for step in job.get("steps") or []:
+            run = step.get("run")
+            if isinstance(run, str) and ".kayghd-ci/" in run:
+                failures.append(
+                    f"{file_name} job {job_id!r} step {step.get('name')!r} run names "
+                    '.kayghd-ci/: call the scripts at "$RUNNER_TEMP/kayghd-ci/.github/scripts/"'
+                )
 
 for line in failures:
     print(line)

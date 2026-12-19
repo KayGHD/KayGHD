@@ -10,7 +10,6 @@ python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' ||
   { echo "test_coverage_gates_workflow.sh: python3 >= 3.11 required (tomllib)" >&2; exit 1; }
 
 WORKFLOW="$REPO_DIR/.github/workflows/coverage-gates.yml"
-SCRIPT=.kayghd-ci/.github/scripts/coverage_gate.py
 
 # the step body is extracted once and reused by every case
 STEP=$(mktemp)
@@ -38,10 +37,10 @@ STUB
 }
 
 # mk_e2e_uv: a stub uv that logs its argv, drops `run --no-project python` and runs the
-# rest with python3, against this repo's scripts through .kayghd-ci; a line-only report
-# under $REPORTS is left to the case.
+# rest with python3, against this repo's scripts through $RUNNER_TEMP/kayghd-ci; a line-only
+# report under $REPORTS is left to the case.
 mk_e2e_uv() {
-  mkdir -p "$SANDBOX/bin" "$SANDBOX/ws/.kayghd-ci/.github"
+  mkdir -p "$SANDBOX/bin"
   : >"$SANDBOX/uv.log"
   cat >"$SANDBOX/bin/uv" <<STUB
 #!/usr/bin/env bash
@@ -56,7 +55,7 @@ exec python3 "\$@"
 STUB
   chmod +x "$SANDBOX/bin/uv"
   export PATH="$SANDBOX/bin:$PATH"
-  ln -s "$REPO_DIR/.github/scripts" "$SANDBOX/ws/.kayghd-ci/.github/scripts"
+  link_shared_scripts
   printf '[tool.coverage.run]\nbranch = false\n' >"$SANDBOX/ws/pyproject.toml"
 }
 
@@ -76,9 +75,12 @@ run_step() {
     RATCHET_SLACK=0.5 REPORTS="$REPORTS" "$@" bash --noprofile --norc -eo pipefail "$STEP"
 }
 
-# new_case: a fresh sandbox, $REPORTS inside it, and the logging stub uv.
+# new_case [spaced]: a fresh sandbox, $REPORTS inside it, and the logging stub uv; with
+# `spaced`, RUNNER_TEMP has a space in it.
 new_case() {
   setup_sandbox
+  [[ ${1:-} == spaced ]] && use_spaced_runner_temp
+  SCRIPT="$RUNNER_TEMP/kayghd-ci/.github/scripts/coverage_gate.py"
   REPORTS=$SANDBOX/reports
   mk_stub_uv
 }
@@ -96,6 +98,14 @@ run_step EVENT_NAME=pull_request LINE_ONLY=false SOURCE_ROOTS=$'src/a\n  src/b  
 assert_eq 0 "$RC" "1 exit"
 assert_eq "$(base_argv)$(q --source-root=src/a --source-root=src/b --base HEAD^1)" \
   "$(<"$SANDBOX/uv.log")" "1 argv"
+teardown_sandbox
+
+# 1s a RUNNER_TEMP with a space in it: the script path is still one word
+new_case spaced
+run_step EVENT_NAME=push LINE_ONLY=false SOURCE_ROOTS=
+assert_eq 0 "$RC" "1s exit"
+assert_contains "$(<"$SANDBOX/uv.log")" "$(base_argv)" "1s argv"
+assert_contains "$(<"$SANDBOX/uv.log")" 'runner\ temp/kayghd-ci/.github/scripts/coverage_gate.py ' "1s one word"
 teardown_sandbox
 
 # 1b a source root with a space reaches the script as one argument

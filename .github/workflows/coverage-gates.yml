@@ -98,6 +98,14 @@ jobs:
           sparse-checkout: .github/scripts
           persist-credentials: false
 
+      # actions/checkout writes only under the workspace; the scripts move to the job's
+      # temp directory so no tree scan of the caller's workspace finds them. The rm comes
+      # first because mv onto an existing directory moves into it.
+      - name: Move the shared scripts out of the workspace
+        run: |
+          rm -rf "${RUNNER_TEMP:?}/kayghd-ci"
+          mv .kayghd-ci "$RUNNER_TEMP/kayghd-ci"
+
       # Outside the workspace, so a tracked coverage.json cannot collide with it. When
       # the test job uploaded no reports, the gate reports the missing coverage.json.
       - name: Download the test job's reports
@@ -143,4 +151,4 @@ jobs:
           if [[ "$EVENT_NAME" == pull_request ]]; then
             args+=(--base HEAD^1)
           fi
-          uv run --no-project python .kayghd-ci/.github/scripts/coverage_gate.py "${args[@]}"
+          uv run --no-project python "$RUNNER_TEMP/kayghd-ci/.github/scripts/coverage_gate.py" "${args[@]}"
