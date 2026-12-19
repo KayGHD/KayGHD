@@ -31,10 +31,14 @@
 # coverage-gates.yml job `gate` carries both shared steps equal, key for key except `if`,
 # to python-test.yml's, and neither carries an `if`. Its steps are ordered: the workspace
 # checkout (the first step, `actions/checkout@v7`, unnamed), "Locate this workflow's
-# commit", "Check out the shared scripts", "Download the test job's reports", then
-# "Coverage gates", which is the last step.
+# commit", "Check out the shared scripts", "Move the shared scripts out of the workspace",
+# "Download the test job's reports", then "Coverage gates", which is the last step.
 # python-test.yml `test` carries "Move the shared scripts out of the workspace", pinned key
-# for key except `if`.
+# for key except `if`. In each of the five jobs (python-test.yml `test`, rust-pyo3.yml
+# `rust` and `python`, python-lint.yml `lint`, coverage-gates.yml `gate`) that step sits
+# immediately after "Check out the shared scripts", equals python-test.yml's key for key
+# except `if`, and its `if` equals that job's checkout `if`. In coverage-gates.yml the
+# step comes after the checkout in the order below and carries no `if`.
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -130,6 +134,30 @@ else:
 def step_names(job):
     """The job's step names in order (None for an unnamed step)."""
     return [step.get("name") for step in job.get("steps") or []]
+
+
+def check_move(where, job):
+    """The job's move step: one copy, right after the checkout, python-test.yml's but for `if`."""
+    steps = job.get("steps") or []
+    moves = [i for i, s in enumerate(steps) if s.get("name") == MOVE]
+    if not moves:
+        failures.append(f"{where} has no step {MOVE!r}")
+        return
+    if len(moves) > 1:
+        failures.append(f"{where} must have exactly one step {MOVE!r}")
+        return
+    step = steps[moves[0]]
+    checkouts = [i for i, s in enumerate(steps) if s.get("name") == CHECKOUT]
+    if checkouts and moves[0] != checkouts[0] + 1:
+        failures.append(f"{where} step {MOVE!r} must come immediately after {CHECKOUT!r}")
+    got = {k: v for k, v in step.items() if k != "if"}
+    if got != MOVE_STEP:
+        failures.append(
+            f"{where} step {MOVE!r} differs from python-test.yml: "
+            f"expected {MOVE_STEP!r}, got {got!r}"
+        )
+    if checkouts and step.get("if") != steps[checkouts[0]].get("if"):
+        failures.append(f"{where} step {MOVE!r} if must equal its {CHECKOUT!r} if")
 
 
 def check_order(where, job, before):
@@ -295,6 +323,7 @@ for file_name, jobs in (
 ):
     for job_id, job in jobs.items():
         where = f"{file_name} job {job_id!r}"
+        check_move(where, job)
         have = new_steps(job)
         for name in NEW_STEPS:
             if name not in have:
@@ -342,7 +371,7 @@ else:
                 f"expected {reference[name]!r}, got {gate_copies[name]!r}"
             )
     for step in gate_steps:
-        if step.get("name") in SHARED and "if" in step:
+        if step.get("name") in SHARED + (MOVE,) and "if" in step:
             failures.append(
                 f"coverage-gates.yml job 'gate' step {step['name']!r} must have no if, "
                 f"got {step['if']!r}"
@@ -350,7 +379,8 @@ else:
     DOWNLOAD_REPORTS = "Download the test job's reports"
     GATES = "Coverage gates"
     gate_names = step_names(gate_job)
-    chain = [SHARED[0], SHARED[1], DOWNLOAD_REPORTS, GATES]
+    check_move("coverage-gates.yml job 'gate'", gate_job)
+    chain = [SHARED[0], SHARED[1], MOVE, DOWNLOAD_REPORTS, GATES]
     missing = [n for n in chain if n not in gate_names]
     for n in missing:
         failures.append(f"coverage-gates.yml job 'gate' has no step {n!r}")

@@ -7,11 +7,13 @@
 #       `testmon-always-run`, each with its fixed spec, immediately after `native-module`;
 #       nothing else added, removed or changed
 #   (2) per job, the step list is the baseline list with the new steps inserted: the
-#       decision steps after the shared-scripts checkout, the record steps last (python-test
-#       re-publishes its reports just before them), and python-lint gains a shared-scripts
-#       checkout after its workspace checkout, then `Keep the shared scripts out of the
-#       lint run`, equal to its fixed mapping. Every baseline step equals its baseline copy,
-#       except that a step after `Skip if tested` has its `if` in the guarded form (no `if`
+#       decision steps after the move step `Move the shared scripts out of the workspace`,
+#       which sits right after the shared-scripts checkout in every job (python-lint's
+#       after its new checkout; its contents are check-shared-steps.sh's), the record steps
+#       last (python-test re-publishes its reports just before them), and python-lint gains
+#       a shared-scripts checkout after its workspace checkout. Every baseline step equals
+#       its baseline copy, except that a step after `Skip if tested` has its `if` in the
+#       guarded form (no `if`
 #       becomes `${{ GUARD }}`; `X` or `${{ X }}` becomes `${{ GUARD && (X) }}`, compared
 #       string-exact); python-test's `Locate this workflow's commit` and `Check out the
 #       shared scripts` have exactly their widened `if`s (each also tests
@@ -30,10 +32,8 @@
 #       on.workflow_call.inputs are unchanged, except that python-test.yml's
 #       on.workflow_call.outputs and job `test`'s outputs equal their fixed testmon mappings
 # Every failure line starts with the workflow file name.
-# BASELINE stays 5bf399f, the commit before skip-if-tested and testmon: a later testmon change
-# grows the allow-lists below against it.
-# The next change to any of the three workflows rebaselines BASELINE to its own pre-change
-# commit, or retires this check.
+# BASELINE stays 5bf399f, the commit before skip-if-tested and testmon: a later change to the
+# three workflows grows the allow-lists below against it.
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -83,11 +83,6 @@ TEST_SHARED_IF = (
     "(job.workflow_sha != '' && job.workflow_repository != '') }}"
 )
 LINT_SHARED_IF = "${{ job.workflow_sha != '' && job.workflow_repository != '' }}"
-LINT_KEEP_OUT = {
-    "name": "Keep the shared scripts out of the lint run",
-    "if": LINT_SHARED_IF,
-    "run": 'mv .kayghd-ci "$RUNNER_TEMP/kayghd-ci"\nln -s "$RUNNER_TEMP/kayghd-ci" .kayghd-ci\n',
-}
 SKIP_INPUT = yaml.safe_load(
     """
 description: >
@@ -386,14 +381,14 @@ def expect_python_lint(wf, job, steps, test_steps):
     else:
         lint_shared = with_if(shared[0], LINT_SHARED_IF)
     head = [(label(s), s) for s in head] + [(SHARED, lint_shared)]
-    head.append((LINT_KEEP_OUT["name"], LINT_KEEP_OUT))
+    head += new_steps((MOVE,))
     return head + new_steps(NEW_DECISION) + guard_all(rest) + new_steps(NEW_RECORD)
 
 
 def expect_rust_pyo3(wf, job, steps, test_steps):
     head, rest = split_at(wf, job, steps, SHARED)
     head = [(label(s), s) for s in head]
-    return head + new_steps(NEW_DECISION) + guard_all(rest) + new_steps(NEW_RECORD)
+    return head + new_steps((MOVE,) + NEW_DECISION) + guard_all(rest) + new_steps(NEW_RECORD)
 
 
 EXPECT = {

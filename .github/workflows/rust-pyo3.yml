@@ -138,6 +138,14 @@ jobs:
           sparse-checkout: .github/scripts
           persist-credentials: false
 
+      # actions/checkout writes only under the workspace; the scripts move to the job's
+      # temp directory so no tree scan of the caller's workspace finds them. The rm comes
+      # first because mv onto an existing directory moves into it.
+      - name: Move the shared scripts out of the workspace
+        run: |
+          rm -rf "${RUNNER_TEMP:?}/kayghd-ci"
+          mv .kayghd-ci "$RUNNER_TEMP/kayghd-ci"
+
       - name: Find a PR run that tested this state
         id: tested-find
         continue-on-error: true
@@ -313,6 +321,14 @@ jobs:
           path: .kayghd-ci
           sparse-checkout: .github/scripts
           persist-credentials: false
+
+      # actions/checkout writes only under the workspace; the scripts move to the job's
+      # temp directory so no tree scan of the caller's workspace finds them. The rm comes
+      # first because mv onto an existing directory moves into it.
+      - name: Move the shared scripts out of the workspace
+        run: |
+          rm -rf "${RUNNER_TEMP:?}/kayghd-ci"
+          mv .kayghd-ci "$RUNNER_TEMP/kayghd-ci"
 
       - name: Find a PR run that tested this state
         id: tested-find
