@@ -206,7 +206,7 @@ Caller job:
   coverage-gates:
     needs: test
     if: ${{ !cancelled() && needs.test.result != 'skipped' }}
-    uses: KayGHD/KayGHD/.github/workflows/coverage-gates.yml@<sha>
+    uses: KayGHD/KayGHD/.github/workflows/coverage-gates.yml@v2
     with:
       runs-on: '["self-hosted","remote-gpu"]'
       # a testmon caller; every other caller passes 'false' (rules below)
@@ -217,7 +217,7 @@ Caller job:
 
 Rules for the caller:
 
-- **Pin a SHA** of a commit that has `coverage-gates.yml`; a tag that predates the file does not resolve it.
+- **Call it at `@v2`**, like the other shared workflows. A pin to a SHA works too, if that commit has `coverage-gates.yml`.
 - **`testmon-line-coverage`.** A caller without testmon passes `'false'` literally; that works on any `python-test.yml` pin. A caller with testmon passes `${{ needs.test.outputs.testmon-line-coverage }}` and pins `python-test.yml` at `b7a642e` or later: before it, a testmon run's line report drops most executed lines, so diff coverage would be gated on a broken report.
 - **Keep the `if`** (`!cancelled() && needs.test.result != 'skipped'`), so the gate still reports when the suite failed and does not run when `test` never did. Do not add a `testmon-line-coverage != 'true'` clause: the gate keeps diff coverage on testmon runs.
 - **`source-roots`** carries the caller's measured package directories, one per line. A caller with none passes none.
