@@ -768,14 +768,14 @@ teardown_sandbox
 # run_pytest_step TESTMON_ARGS [ALWAYS_RUN_ARGS ALWAYS_RUN_PATHS]: the extracted pytest step,
 # with the caller's pytest-args fixed to `-m "not slow" -rA`, runs against a stub pytest that
 # appends one line per call with each argument in brackets (an empty argument shows as []).
-# The sandbox carries the shared scripts where the step looks for them.
+# The sandbox carries the shared scripts under $RUNNER_TEMP/kayghd-ci, where the step looks.
 run_pytest_step() {
   local step="$SANDBOX/pytest-step.sh"
   extract_run "$REPO_DIR/.github/workflows/python-test.yml" pytest "$step" || fail "extract pytest"
   # shellcheck disable=SC2016  # the single-quoted sed pattern is literal on purpose
   sed -i 's|\${{ inputs.pytest-args }}|-m "not slow" -rA|g' "$step"
-  mkdir -p .venv/bin .kayghd-ci/.github
-  ln -s "$REPO_DIR/.github/scripts" .kayghd-ci/.github/scripts
+  mkdir -p .venv/bin "$RUNNER_TEMP/kayghd-ci/.github"
+  ln -s "$REPO_DIR/.github/scripts" "$RUNNER_TEMP/kayghd-ci/.github/scripts"
   cat >.venv/bin/pytest <<'STUB'
 #!/bin/sh
 printf '[%s]' "$@" >>"$SANDBOX/pytest-args.log"
@@ -799,6 +799,17 @@ run_pytest_step "--testmon-forceselect --cov-config=/tmp/rt/kayghd-testmon/cover
 assert_eq 0 "$RC" "S2 exit"
 assert_eq '[--testmon-forceselect][--cov-config=/tmp/rt/kayghd-testmon/coverage.toml][--cov-fail-under=0][-m][not slow][-rA]' \
   "$(cat "$SANDBOX/pytest-args.log")" "S2 pytest argv"
+teardown_sandbox
+
+# S-space a RUNNER_TEMP with a space in it: the always-run pass still finds its script
+setup_sandbox
+export RUNNER_TEMP="$SANDBOX/runner temp"
+mkdir -p "$RUNNER_TEMP"
+run_pytest_step "--testmon-forceselect --ignore=tests/test_g.py" "--no-testmon" "tests/test_g.py"
+assert_eq 0 "$RC" "S-space exit"
+assert_eq '[--testmon-forceselect][--ignore=tests/test_g.py][-m][not slow][-rA]
+[--no-testmon][-m][not slow][-rA][tests/test_g.py]' \
+  "$(cat "$SANDBOX/pytest-args.log")" "S-space pytest argv"
 teardown_sandbox
 
 # S3 always-run files: the selection runs, then the always-run files without testmon

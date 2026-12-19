@@ -159,7 +159,7 @@ jobs:
           WF_SHA: ${{ job.workflow_sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GH_TOKEN: ${{ github.token }}
-        run: bash .kayghd-ci/.github/scripts/skip-if-tested.sh find
+        run: bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/skip-if-tested.sh" find
 
       - name: Download the PR run's record and reports
         id: tested-download
@@ -190,7 +190,7 @@ jobs:
           REPORTS_ID: ${{ steps.tested-find.outputs.reports-id }}
           RECORD_NAME: ${{ steps.tested-find.outputs.record-name }}
         run: |
-          s=.kayghd-ci/.github/scripts/skip-if-tested.sh
+          s="$RUNNER_TEMP/kayghd-ci/.github/scripts/skip-if-tested.sh"
           if [[ -f "$s" ]]; then exec bash "$s" decide; fi
           # no shared scripts (job.workflow_* empty): full run, named on a default-branch push
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]; then
@@ -205,7 +205,7 @@ jobs:
         if: ${{ steps.tested.outputs.skip != 'true' }}
         env:
           CARGO_DEBUG: ${{ inputs.cargo-debug }}
-        run: bash .kayghd-ci/.github/scripts/setup-rust.sh
+        run: bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/setup-rust.sh"
 
       # Installs an interpreter only, no packages, and a Rust-only caller may have
       # no pyproject.toml for a cache glob to match, so the cache stays off.
@@ -234,7 +234,7 @@ jobs:
           CHECK: ${{ inputs.check-manifests }}
           TEST: ${{ inputs.test-manifests }}
         run: |
-          MANIFESTS="$CHECK"$'\n'"$TEST" bash .kayghd-ci/.github/scripts/cargo-each.sh --rust-cache-workspaces >> "$GITHUB_OUTPUT"
+          MANIFESTS="$CHECK"$'\n'"$TEST" bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/cargo-each.sh" --rust-cache-workspaces >> "$GITHUB_OUTPUT"
 
       # After the Rust setup: the cache key includes the rustc version.
       - name: rust-cache (GitHub-hosted)
@@ -249,19 +249,19 @@ jobs:
         if: ${{ steps.tested.outputs.skip != 'true' }}
         env:
           MANIFESTS: ${{ inputs.check-manifests }}
-        run: bash .kayghd-ci/.github/scripts/cargo-each.sh fmt --check
+        run: bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/cargo-each.sh" fmt --check
 
       - name: cargo clippy
         if: ${{ steps.tested.outputs.skip != 'true' }}
         env:
           MANIFESTS: ${{ inputs.check-manifests }}
-        run: bash .kayghd-ci/.github/scripts/cargo-each.sh clippy --locked --all-targets -- -D warnings
+        run: bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/cargo-each.sh" clippy --locked --all-targets -- -D warnings
 
       - name: cargo test
         if: ${{ steps.tested.outputs.skip != 'true' && (inputs.test-manifests != '') }}
         env:
           MANIFESTS: ${{ inputs.test-manifests }}
-        run: bash .kayghd-ci/.github/scripts/cargo-each.sh test --locked
+        run: bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/cargo-each.sh" test --locked
 
       - name: Record the tested state
         id: tested-record
@@ -279,7 +279,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPORTS_ID: ''
           SELECTION: ''
-        run: bash .kayghd-ci/.github/scripts/skip-if-tested.sh record
+        run: bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/skip-if-tested.sh" record
 
       - name: Upload the tested record
         if: ${{ success() && github.event_name == 'pull_request' && steps.tested-record.outputs.record-name != '' }}
@@ -343,7 +343,7 @@ jobs:
           WF_SHA: ${{ job.workflow_sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GH_TOKEN: ${{ github.token }}
-        run: bash .kayghd-ci/.github/scripts/skip-if-tested.sh find
+        run: bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/skip-if-tested.sh" find
 
       - name: Download the PR run's record and reports
         id: tested-download
@@ -374,7 +374,7 @@ jobs:
           REPORTS_ID: ${{ steps.tested-find.outputs.reports-id }}
           RECORD_NAME: ${{ steps.tested-find.outputs.record-name }}
         run: |
-          s=.kayghd-ci/.github/scripts/skip-if-tested.sh
+          s="$RUNNER_TEMP/kayghd-ci/.github/scripts/skip-if-tested.sh"
           if [[ -f "$s" ]]; then exec bash "$s" decide; fi
           # no shared scripts (job.workflow_* empty): full run, named on a default-branch push
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]; then
@@ -390,7 +390,7 @@ jobs:
         if: ${{ steps.tested.outputs.skip != 'true' }}
         env:
           CARGO_DEBUG: ${{ inputs.cargo-debug }}
-        run: bash .kayghd-ci/.github/scripts/setup-rust.sh
+        run: bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/setup-rust.sh"
 
       # The python project's pyproject.toml always matches the cache glob.
       - name: Install uv
@@ -415,7 +415,7 @@ jobs:
           CHECK: ${{ inputs.check-manifests }}
           TEST: ${{ inputs.test-manifests }}
         run: |
-          MANIFESTS="$CHECK"$'\n'"$TEST" bash .kayghd-ci/.github/scripts/cargo-each.sh --rust-cache-workspaces >> "$GITHUB_OUTPUT"
+          MANIFESTS="$CHECK"$'\n'"$TEST" bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/cargo-each.sh" --rust-cache-workspaces >> "$GITHUB_OUTPUT"
 
       # After the Rust setup: the cache key includes the rustc version.
       - name: rust-cache (GitHub-hosted)
@@ -429,7 +429,7 @@ jobs:
       # The maturin PEP 517 build env comes from the shared script.
       - name: Native build env
         if: ${{ steps.tested.outputs.skip != 'true' }}
-        run: bash .kayghd-ci/.github/scripts/maturin-env.sh
+        run: bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/maturin-env.sh"
 
       # --reinstall-package keeps a persistent uv cache from serving a wheel
       # built from older Rust source.
@@ -488,7 +488,7 @@ jobs:
         if: ${{ steps.tested.outputs.skip != 'true' && (inputs.native-module != '') }}
         env:
           NATIVE_MODULE: ${{ inputs.native-module }}
-        run: bash .kayghd-ci/.github/scripts/import-check.sh .venv/bin/python "$NATIVE_MODULE"
+        run: bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/import-check.sh" .venv/bin/python "$NATIVE_MODULE"
 
       - name: pytest
         if: ${{ steps.tested.outputs.skip != 'true' }}
@@ -515,7 +515,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPORTS_ID: ''
           SELECTION: ''
-        run: bash .kayghd-ci/.github/scripts/skip-if-tested.sh record
+        run: bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/skip-if-tested.sh" record
 
       - name: Upload the tested record
         if: ${{ success() && github.event_name == 'pull_request' && steps.tested-record.outputs.record-name != '' }}

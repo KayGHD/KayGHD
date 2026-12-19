@@ -254,7 +254,7 @@ jobs:
           WF_SHA: ${{ job.workflow_sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GH_TOKEN: ${{ github.token }}
-        run: bash .kayghd-ci/.github/scripts/skip-if-tested.sh find
+        run: bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/skip-if-tested.sh" find
 
       - name: Download the PR run's record and reports
         id: tested-download
@@ -285,7 +285,7 @@ jobs:
           REPORTS_ID: ${{ steps.tested-find.outputs.reports-id }}
           RECORD_NAME: ${{ steps.tested-find.outputs.record-name }}
         run: |
-          s=.kayghd-ci/.github/scripts/skip-if-tested.sh
+          s="$RUNNER_TEMP/kayghd-ci/.github/scripts/skip-if-tested.sh"
           if [[ -f "$s" ]]; then exec bash "$s" decide; fi
           # no shared scripts (job.workflow_* empty): full run, named on a default-branch push
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]; then
@@ -321,13 +321,13 @@ jobs:
 
       - name: Set up Rust
         if: ${{ steps.tested.outputs.skip != 'true' && (inputs.native-package != '') }}
-        run: bash .kayghd-ci/.github/scripts/setup-rust.sh
+        run: bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/setup-rust.sh"
 
       # Through a gated step, not the job env, so a caller without native-package
       # keeps its environment unchanged.
       - name: Native build env
         if: ${{ steps.tested.outputs.skip != 'true' && (inputs.native-package != '') }}
-        run: bash .kayghd-ci/.github/scripts/maturin-env.sh
+        run: bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/maturin-env.sh"
 
       - name: App token for private git dependencies
         id: app-token
@@ -407,7 +407,7 @@ jobs:
         if: ${{ steps.tested.outputs.skip != 'true' && (inputs.native-module != '') }}
         env:
           NATIVE_MODULE: ${{ inputs.native-module }}
-        run: bash .kayghd-ci/.github/scripts/import-check.sh .venv/bin/python "$NATIVE_MODULE"
+        run: bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/import-check.sh" .venv/bin/python "$NATIVE_MODULE"
 
       # Ratchet: the error count may fall, never rise. CI never writes the
       # baseline; a fall is reported so the PR author lowers it.
@@ -452,7 +452,7 @@ jobs:
           DATA_PATHS: ${{ inputs.testmon-data-paths }}
           ALWAYS_RUN: ${{ inputs.testmon-always-run }}
           INPUTS_JSON: ${{ toJSON(inputs) }}
-        run: bash .kayghd-ci/.github/scripts/testmon.sh plan
+        run: bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/testmon.sh" plan
 
       - name: Restore testmon data
         id: testmon-restore
@@ -473,7 +473,7 @@ jobs:
           MATCHED: ${{ steps.testmon-restore.outputs.cache-matched-key }}
           COVERAGE: ${{ inputs.coverage }}
           ALWAYS_RUN_FILES: ${{ steps.testmon-plan.outputs.always-run }}
-        run: bash .kayghd-ci/.github/scripts/testmon.sh decide
+        run: bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/testmon.sh" decide
 
       - name: pytest
         if: ${{ steps.tested.outputs.skip != 'true' }}
@@ -502,7 +502,7 @@ jobs:
           # selection, then the always-run files without testmon.
           pytest_cmd=(.venv/bin/pytest "${cov_args[@]}" "${tm_args[@]}")
           if [[ -n "$ALWAYS_RUN_PATHS" ]]; then
-            pytest_cmd=(bash .kayghd-ci/.github/scripts/testmon-passes.sh "${#cov_args[@]}" "${cov_args[@]}")
+            pytest_cmd=(bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/testmon-passes.sh" "${#cov_args[@]}" "${cov_args[@]}")
           fi
           if [[ "$GPU_LOCK" != true ]]; then
             "${pytest_cmd[@]}" ${{ inputs.pytest-args }}
@@ -665,7 +665,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPORTS_ID: ${{ steps.reports.outputs.artifact-id }}
           SELECTION: ${{ steps.testmon-decide.outputs.selection || 'full' }}
-        run: bash .kayghd-ci/.github/scripts/skip-if-tested.sh record
+        run: bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/skip-if-tested.sh" record
 
       - name: Upload the tested record
         if: ${{ success() && github.event_name == 'pull_request' && steps.tested-record.outputs.record-name != '' }}

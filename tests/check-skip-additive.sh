@@ -13,11 +13,12 @@
 #       last (python-test re-publishes its reports just before them), and python-lint gains
 #       a shared-scripts checkout after its workspace checkout. Every baseline step equals
 #       its baseline copy, except that a step after `Skip if tested` has its `if` in the
-#       guarded form (no `if`
-#       becomes `${{ GUARD }}`; `X` or `${{ X }}` becomes `${{ GUARD && (X) }}`, compared
-#       string-exact); python-test's `Locate this workflow's commit` and `Check out the
-#       shared scripts` have exactly their widened `if`s (each also tests
-#       `inputs.testmon-always-run`); its upload step gains only
+#       guarded form (no `if` becomes `${{ GUARD }}`; `X` or `${{ X }}` becomes
+#       `${{ GUARD && (X) }}`, compared string-exact) and that a guarded baseline step's
+#       `.kayghd-ci/.github/scripts/<file>` is compared as
+#       `"$RUNNER_TEMP/kayghd-ci/.github/scripts/<file>"`; python-test's `Locate this
+#       workflow's commit` and `Check out the shared scripts` have exactly their widened
+#       `if`s (each also tests `inputs.testmon-always-run`); its upload step gains only
 #       `id: reports`. python-lint's new checkout is python-test's baseline one with its own
 #       `if`. The skip-if-tested steps' contents are check-shared-steps.sh's to check; here
 #       only their names and positions count. python-test's testmon steps `Testmon plan`,
@@ -163,7 +164,7 @@ TESTMON_PRE_PYTEST = yaml.safe_load(
     DATA_PATHS: ${{ inputs.testmon-data-paths }}
     ALWAYS_RUN: ${{ inputs.testmon-always-run }}
     INPUTS_JSON: ${{ toJSON(inputs) }}
-  run: bash .kayghd-ci/.github/scripts/testmon.sh plan
+  run: bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/testmon.sh" plan
 
 - name: Restore testmon data
   id: testmon-restore
@@ -184,7 +185,7 @@ TESTMON_PRE_PYTEST = yaml.safe_load(
     MATCHED: ${{ steps.testmon-restore.outputs.cache-matched-key }}
     COVERAGE: ${{ inputs.coverage }}
     ALWAYS_RUN_FILES: ${{ steps.testmon-plan.outputs.always-run }}
-  run: bash .kayghd-ci/.github/scripts/testmon.sh decide
+  run: bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/testmon.sh" decide
 """
 )
 
@@ -213,7 +214,7 @@ PYTEST_CMD_BLOCK = (
     "# selection, then the always-run files without testmon.\n"
     'pytest_cmd=(.venv/bin/pytest "${cov_args[@]}" "${tm_args[@]}")\n'
     'if [[ -n "$ALWAYS_RUN_PATHS" ]]; then\n'
-    '  pytest_cmd=(bash .kayghd-ci/.github/scripts/testmon-passes.sh "${#cov_args[@]}" "${cov_args[@]}")\n'
+    '  pytest_cmd=(bash "$RUNNER_TEMP/kayghd-ci/.github/scripts/testmon-passes.sh" "${#cov_args[@]}" "${cov_args[@]}")\n'
     "fi\n"
 )
 
@@ -291,9 +292,19 @@ def with_if(step, value):
     return want
 
 
+def relocated(step):
+    """The step with each `.kayghd-ci/.github/scripts/<file>` in its run at its moved path."""
+    run = step.get("run")
+    if not isinstance(run, str):
+        return step
+    want = dict(step)
+    want["run"] = re.sub(r'\.kayghd-ci/(\.github/scripts/[\w.-]+)', r'"$RUNNER_TEMP/kayghd-ci/\1"', run)
+    return want
+
+
 def guard_all(steps):
-    """Each step with its `if` rewritten to the guarded form."""
-    return [(label(s), with_if(s, guarded(s.get("if")))) for s in steps]
+    """Each step relocated, with its `if` rewritten to the guarded form."""
+    return [(label(s), with_if(relocated(s), guarded(s.get("if")))) for s in steps]
 
 
 def new_steps(names):

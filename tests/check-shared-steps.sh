@@ -39,6 +39,8 @@
 # immediately after "Check out the shared scripts", equals python-test.yml's key for key
 # except `if`, and its `if` equals that job's checkout `if`. In coverage-gates.yml the
 # step comes after the checkout in the order below and carries no `if`.
+# No step of any job of the four workflows has a `run` that names `.kayghd-ci/`: the
+# scripts are called at "$RUNNER_TEMP/kayghd-ci/.github/scripts/<file>".
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -405,6 +407,21 @@ for where, env in [("rust-pyo3.yml", rust_doc.get("env"))] + [
         for key in env:
             if str(key).startswith("MATURIN_"):
                 failures.append(f"{where} env sets {key}: it comes from maturin-env.sh")
+
+for file_name, doc in (
+    ("python-test.yml", py_doc),
+    ("rust-pyo3.yml", rust_doc),
+    ("python-lint.yml", lint_doc),
+    ("coverage-gates.yml", gates_doc),
+):
+    for job_id, job in (doc.get("jobs") or {}).items():
+        for step in job.get("steps") or []:
+            run = step.get("run")
+            if isinstance(run, str) and ".kayghd-ci/" in run:
+                failures.append(
+                    f"{file_name} job {job_id!r} step {step.get('name')!r} run names "
+                    '.kayghd-ci/: call the scripts at "$RUNNER_TEMP/kayghd-ci/.github/scripts/"'
+                )
 
 for line in failures:
     print(line)

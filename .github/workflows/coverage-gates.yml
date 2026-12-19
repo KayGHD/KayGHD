@@ -151,4 +151,4 @@ jobs:
           if [[ "$EVENT_NAME" == pull_request ]]; then
             args+=(--base HEAD^1)
           fi
-          uv run --no-project python .kayghd-ci/.github/scripts/coverage_gate.py "${args[@]}"
+          uv run --no-project python "$RUNNER_TEMP/kayghd-ci/.github/scripts/coverage_gate.py" "${args[@]}"

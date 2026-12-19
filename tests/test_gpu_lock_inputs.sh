@@ -35,8 +35,8 @@ shift
 exec "$@"
 STUB
   chmod +x "$SANDBOX/fake-queue"
-  mkdir -p "$SANDBOX/ws/.venv/bin" "$SANDBOX/ws/.kayghd-ci/.github"
-  ln -s "$REPO_DIR/.github/scripts" "$SANDBOX/ws/.kayghd-ci/.github/scripts"
+  mkdir -p "$SANDBOX/ws/.venv/bin" "$RUNNER_TEMP/kayghd-ci/.github"
+  ln -s "$REPO_DIR/.github/scripts" "$RUNNER_TEMP/kayghd-ci/.github/scripts"
   cat >"$SANDBOX/ws/.venv/bin/pytest" <<'STUB'
 #!/bin/sh
 echo "pytest $*" >>"$CALLS_LOG"
