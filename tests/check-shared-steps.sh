@@ -33,12 +33,11 @@
 # checkout (the first step, `actions/checkout@v7`, unnamed), "Locate this workflow's
 # commit", "Check out the shared scripts", "Move the shared scripts out of the workspace",
 # "Download the test job's reports", then "Coverage gates", which is the last step.
-# python-test.yml `test` carries "Move the shared scripts out of the workspace", pinned key
-# for key except `if`. In each of the five jobs (python-test.yml `test`, rust-pyo3.yml
-# `rust` and `python`, python-lint.yml `lint`, coverage-gates.yml `gate`) that step sits
-# immediately after "Check out the shared scripts", equals python-test.yml's key for key
-# except `if`, and its `if` equals that job's checkout `if`. In coverage-gates.yml the
-# step comes after the checkout in the order below and carries no `if`.
+# Each of the five jobs (python-test.yml `test`, rust-pyo3.yml `rust` and `python`,
+# python-lint.yml `lint`, coverage-gates.yml `gate`) carries one "Move the shared scripts
+# out of the workspace" step, immediately after "Check out the shared scripts", equal key
+# for key except `if` to the MOVE_STEP contract pinned in this file; its `if` equals that
+# job's checkout `if`. In coverage-gates.yml the step carries no `if`.
 # No step of any job of the four workflows has a `run` that names `.kayghd-ci/`: the
 # scripts are called at "$RUNNER_TEMP/kayghd-ci/.github/scripts/<file>".
 # shellcheck source=/dev/null
@@ -139,7 +138,7 @@ def step_names(job):
 
 
 def check_move(where, job):
-    """The job's move step: one copy, right after the checkout, python-test.yml's but for `if`."""
+    """The job's move step: one copy, right after the checkout, equal to MOVE_STEP but for `if`."""
     steps = job.get("steps") or []
     moves = [i for i, s in enumerate(steps) if s.get("name") == MOVE]
     if not moves:
@@ -155,7 +154,7 @@ def check_move(where, job):
     got = {k: v for k, v in step.items() if k != "if"}
     if got != MOVE_STEP:
         failures.append(
-            f"{where} step {MOVE!r} differs from python-test.yml: "
+            f"{where} step {MOVE!r} differs from the contract: "
             f"expected {MOVE_STEP!r}, got {got!r}"
         )
     if checkouts and step.get("if") != steps[checkouts[0]].get("if"):
@@ -292,16 +291,6 @@ elif py_republish[0] != REPUBLISH_STEP:
         f"python-test.yml job 'test' step {REPUBLISH!r} differs from the contract: "
         f"expected {REPUBLISH_STEP!r}, got {py_republish[0]!r}"
     )
-py_move = [s for s in py_jobs["test"].get("steps") or [] if s.get("name") == MOVE]
-if len(py_move) != 1:
-    failures.append(f"python-test.yml job 'test' must have exactly one step {MOVE!r}")
-else:
-    py_move_got = {k: v for k, v in py_move[0].items() if k != "if"}
-    if py_move_got != MOVE_STEP:
-        failures.append(
-            f"python-test.yml job 'test' step {MOVE!r} differs from the contract: "
-            f"expected {MOVE_STEP!r}, got {py_move_got!r}"
-        )
 for name, want in PINNED_IF.items():
     if name in py_new and py_new[name].get("if") != want:
         failures.append(

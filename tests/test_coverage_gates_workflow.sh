@@ -40,7 +40,7 @@ STUB
 # rest with python3, against this repo's scripts through $RUNNER_TEMP/kayghd-ci; a line-only
 # report under $REPORTS is left to the case.
 mk_e2e_uv() {
-  mkdir -p "$SANDBOX/bin" "$RUNNER_TEMP/kayghd-ci/.github"
+  mkdir -p "$SANDBOX/bin"
   : >"$SANDBOX/uv.log"
   cat >"$SANDBOX/bin/uv" <<STUB
 #!/usr/bin/env bash
@@ -55,7 +55,7 @@ exec python3 "\$@"
 STUB
   chmod +x "$SANDBOX/bin/uv"
   export PATH="$SANDBOX/bin:$PATH"
-  ln -s "$REPO_DIR/.github/scripts" "$RUNNER_TEMP/kayghd-ci/.github/scripts"
+  link_shared_scripts
   printf '[tool.coverage.run]\nbranch = false\n' >"$SANDBOX/ws/pyproject.toml"
 }
 
@@ -75,9 +75,11 @@ run_step() {
     RATCHET_SLACK=0.5 REPORTS="$REPORTS" "$@" bash --noprofile --norc -eo pipefail "$STEP"
 }
 
-# new_case: a fresh sandbox, $REPORTS inside it, and the logging stub uv.
+# new_case [spaced]: a fresh sandbox, $REPORTS inside it, and the logging stub uv; with
+# `spaced`, RUNNER_TEMP has a space in it.
 new_case() {
   setup_sandbox
+  [[ ${1:-} == spaced ]] && use_spaced_runner_temp
   SCRIPT="$RUNNER_TEMP/kayghd-ci/.github/scripts/coverage_gate.py"
   REPORTS=$SANDBOX/reports
   mk_stub_uv
@@ -99,12 +101,7 @@ assert_eq "$(base_argv)$(q --source-root=src/a --source-root=src/b --base HEAD^1
 teardown_sandbox
 
 # 1s a RUNNER_TEMP with a space in it: the script path is still one word
-setup_sandbox
-export RUNNER_TEMP="$SANDBOX/runner temp"
-mkdir -p "$RUNNER_TEMP"
-SCRIPT="$RUNNER_TEMP/kayghd-ci/.github/scripts/coverage_gate.py"
-REPORTS=$SANDBOX/reports
-mk_stub_uv
+new_case spaced
 run_step EVENT_NAME=push LINE_ONLY=false SOURCE_ROOTS=
 assert_eq 0 "$RC" "1s exit"
 assert_contains "$(<"$SANDBOX/uv.log")" "$(base_argv)" "1s argv"

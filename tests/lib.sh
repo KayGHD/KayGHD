@@ -33,6 +33,20 @@ setup_sandbox() {
   unset "${!FAKE_@}"
 }
 
+# use_spaced_runner_temp: after setup_sandbox, moves RUNNER_TEMP to a new directory whose
+# path contains a space.
+use_spaced_runner_temp() {
+  export RUNNER_TEMP="$SANDBOX/runner temp"
+  mkdir -p "$RUNNER_TEMP"
+}
+
+# link_shared_scripts: the shared scripts as the workflows leave them, this repo's
+# .github/scripts linked at $RUNNER_TEMP/kayghd-ci/.github/scripts.
+link_shared_scripts() {
+  mkdir -p "$RUNNER_TEMP/kayghd-ci/.github"
+  ln -s "$REPO_DIR/.github/scripts" "$RUNNER_TEMP/kayghd-ci/.github/scripts"
+}
+
 teardown_sandbox() {
   cd "$TESTS_DIR" || exit 1
   rm -rf "$SANDBOX"

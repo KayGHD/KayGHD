@@ -774,8 +774,8 @@ run_pytest_step() {
   extract_run "$REPO_DIR/.github/workflows/python-test.yml" pytest "$step" || fail "extract pytest"
   # shellcheck disable=SC2016  # the single-quoted sed pattern is literal on purpose
   sed -i 's|\${{ inputs.pytest-args }}|-m "not slow" -rA|g' "$step"
-  mkdir -p .venv/bin "$RUNNER_TEMP/kayghd-ci/.github"
-  ln -s "$REPO_DIR/.github/scripts" "$RUNNER_TEMP/kayghd-ci/.github/scripts"
+  mkdir -p .venv/bin
+  link_shared_scripts
   cat >.venv/bin/pytest <<'STUB'
 #!/bin/sh
 printf '[%s]' "$@" >>"$SANDBOX/pytest-args.log"
@@ -801,25 +801,19 @@ assert_eq '[--testmon-forceselect][--cov-config=/tmp/rt/kayghd-testmon/coverage.
   "$(cat "$SANDBOX/pytest-args.log")" "S2 pytest argv"
 teardown_sandbox
 
-# S-space a RUNNER_TEMP with a space in it: the always-run pass still finds its script
-setup_sandbox
-export RUNNER_TEMP="$SANDBOX/runner temp"
-mkdir -p "$RUNNER_TEMP"
-run_pytest_step "--testmon-forceselect --ignore=tests/test_g.py" "--no-testmon" "tests/test_g.py"
-assert_eq 0 "$RC" "S-space exit"
-assert_eq '[--testmon-forceselect][--ignore=tests/test_g.py][-m][not slow][-rA]
+# S-space, S3 always-run files: the selection runs, then the always-run files without
+# testmon; S-space does it with a RUNNER_TEMP that has a space in it, so the always-run
+# pass still finds its script
+for label in S-space S3; do
+  setup_sandbox
+  [[ $label == S-space ]] && use_spaced_runner_temp
+  run_pytest_step "--testmon-forceselect --ignore=tests/test_g.py" "--no-testmon" "tests/test_g.py"
+  assert_eq 0 "$RC" "$label exit"
+  assert_eq '[--testmon-forceselect][--ignore=tests/test_g.py][-m][not slow][-rA]
 [--no-testmon][-m][not slow][-rA][tests/test_g.py]' \
-  "$(cat "$SANDBOX/pytest-args.log")" "S-space pytest argv"
-teardown_sandbox
-
-# S3 always-run files: the selection runs, then the always-run files without testmon
-setup_sandbox
-run_pytest_step "--testmon-forceselect --ignore=tests/test_g.py" "--no-testmon" "tests/test_g.py"
-assert_eq 0 "$RC" "S3 exit"
-assert_eq '[--testmon-forceselect][--ignore=tests/test_g.py][-m][not slow][-rA]
-[--no-testmon][-m][not slow][-rA][tests/test_g.py]' \
-  "$(cat "$SANDBOX/pytest-args.log")" "S3 pytest argv"
-teardown_sandbox
+    "$(cat "$SANDBOX/pytest-args.log")" "$label pytest argv"
+  teardown_sandbox
+done
 
 # run_lcc [VAR=VAL...]: line-coverage-config.py on ws/pyproject.toml, writing
 # $SANDBOX/out/coverage.toml, with each VAR=VAL in its environment.
