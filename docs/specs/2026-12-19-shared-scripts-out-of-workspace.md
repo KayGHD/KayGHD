@@ -305,17 +305,17 @@ Add to the script and to its header (`:1-35`), in the header's style:
 - `MOVE = "Move the shared scripts out of the workspace"`.
 - `MOVE_STEP`, a fixed mapping in the `REPUBLISH_STEP` pattern (`:214-225`, `:250-257`):
   `{"name": MOVE, "run": 'rm -rf "${RUNNER_TEMP:?}/kayghd-ci"\nmv .kayghd-ci "$RUNNER_TEMP/kayghd-ci"\n'}`.
-  python-test `test`'s copy, minus `if`, must equal it. This is the one place that pins the
+  Every job's copy, minus `if`, must equal it. This is the one place that pins the
   move's text.
 - In each of python-test `test`, rust-pyo3 `rust` and `python`, python-lint `lint` and
   coverage-gates `gate`:
   - the job has exactly one MOVE step, at index `index(CHECKOUT) + 1`;
-  - it equals python-test's MOVE key for key, except `if`;
+  - it equals `MOVE_STEP` key for key, except `if`;
   - its `if` equals that job's CHECKOUT `if`: both absent, or the same string.
 
   Failure lines read `<file> job '<id>' has no step 'Move the shared scripts out of the
   workspace'`, `… must come immediately after 'Check out the shared scripts'`,
-  `… differs from python-test.yml` and `… if must equal its 'Check out the shared scripts' if`.
+  `… differs from the contract` and `… if must equal its 'Check out the shared scripts' if`.
 - coverage-gates order chain (`:336`): `[SHARED[0], SHARED[1], MOVE, DOWNLOAD_REPORTS, GATES]`.
   The no-`if` loop (`:327-332`) covers MOVE too.
 - **No workspace-relative script path.** No step `run` in any job of the four workflows contains
@@ -440,7 +440,7 @@ Each builds `"$RUNNER_TEMP/kayghd-ci/.github"` after `setup_sandbox` and links
   shellcheck pass on a host without it: put `uvx --from shellcheck-py shellcheck` on `PATH` first.
 - `bash tests/check-shared-steps.sh` prints `check-shared-steps.sh: ok`. Negative probes, each
   on a scratch copy of the workflows and not committed, must fail with the named line:
-  - **P1:** drop the `rm -rf` line from rust-pyo3 `python`'s MOVE → `differs from python-test.yml`.
+  - **P1:** drop the `rm -rf` line from rust-pyo3 `python`'s MOVE → `differs from the contract`.
   - **P2:** put MOVE after "Find a PR run that tested this state" in python-lint
     → `must come immediately after`.
   - **P3:** delete python-test's MOVE `if` → `if must equal its 'Check out the shared scripts' if`.
@@ -546,3 +546,4 @@ Spec review round 1 (`~/.local/state/kayghd-orchestration/KayGHD/32/spec-review/
 - sr1-A3 (rust-pyo3 baseline count 10 → 9): applied — §3.3
 - sr1-A4 (`__file__` in import-check.sh:19): applied — §3.2 claim narrowed
 - sr1-A5 (matrix-suffixed check name): applied — §5.4 V1 `lint / lint (3.12)`
+- cr1-M1 (code review): applied — §4.4 and §5.3 now name MOVE_STEP and "differs from the contract", matching check_move
