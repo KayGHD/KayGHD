@@ -1,9 +1,9 @@
 ---
 Spec: docs/specs/2026-12-19-shared-scripts-out-of-workspace.md
-Status: Draft for review
+Status: Ready to execute
 Effort: about 1.25 days (Task 1 0.25 d, Task 2 0.25 d, Task 3 0.5 d; Task 4, the orchestrator-run live verification, 0.25 d), matching spec §8 phases 1-5
 Dependencies: #22, #23, #26, #28, #30, #31 merged (`6e17316`, this branch's base); spec commits `60b4468`, `7b60b18`. External (Task 4 only): push access to KayGHD/flash-maxsim and KayGHD/tslp-tools for scratch draft PRs, closed unmerged.
-Last revised: 2026-12-19
+Last revised: 2026-12-19 (plan review r1 triaged)
 Skeleton:
   - "Task 1: tests/test_shared_scripts_move.sh (M1-M4 + Review Focus M5-M7); the move step in python-test.yml job test; MOVE_STEP pin in check-shared-steps.sh; MOVE in check-skip-additive.sh expect_python_test"
   - "Task 2: check-shared-steps.sh per-job MOVE rules (position, equality, if) and coverage-gates chain; the move step in rust-pyo3 rust/python, coverage-gates gate, python-lint lint (replacing the symlink step); check-skip-additive.sh rust/lint expectations, LINT_KEEP_OUT gone, header settled"
@@ -17,7 +17,7 @@ Skeleton:
 
 **Goal:** no job of `python-test.yml`, `rust-pyo3.yml` (`rust`, `python`), `coverage-gates.yml` or `python-lint.yml` leaves any entry named `.kayghd-ci` in the caller's workspace; the scripts live at `$RUNNER_TEMP/kayghd-ci` and every call names them there.
 
-**Architecture:** each job keeps its "Check out the shared scripts" step byte-identical (`path: .kayghd-ci`), and one new step, the same text in all five jobs, moves the checkout to `$RUNNER_TEMP/kayghd-ci` (`rm -rf` first, because `mv` onto a directory nests). Every script call becomes the literal quoted word `"$RUNNER_TEMP/kayghd-ci/.github/scripts/<file>"`. `check-shared-steps.sh` pins the step's text, position and `if`, and forbids `.kayghd-ci/` in any `run`; `check-skip-additive.sh` grows its allow-lists against `5bf399f`.
+**Architecture:** each job keeps its "Check out the shared scripts" step byte-identical (`path: .kayghd-ci`), and one new step, the same text in all five jobs, moves the checkout to `$RUNNER_TEMP/kayghd-ci` (`rm -rf` first, because `mv` onto a directory nests). Every script call becomes the literal quoted word `"$RUNNER_TEMP/kayghd-ci/.github/scripts/<file>"`. `check-shared-steps.sh` pins the step's text, position and `if`, and forbids `.kayghd-ci/` in any `run`; `check-skip-additive.sh` grows its allow-lists against `5bf399f`. The workflows run correctly only from Task 3's commit on: Tasks 1 and 2 add the move step while the script calls still name `.kayghd-ci/`, which the sandbox tests do not observe (they never run the move); the branch squash-merges and `v2` moves only after merge.
 
 **Tech Stack:** GitHub Actions reusable workflows, bash 5, the repo's shell test suite (`tests/lib.sh`), `uvx --from pyyaml==6.0.2` (check scripts), `uvx --from actionlint-py==1.7.12.25 actionlint`.
 
@@ -31,7 +31,7 @@ Skeleton:
 - Script path form, verbatim: one double-quoted word `"$RUNNER_TEMP/kayghd-ci/.github/scripts/<file>"`; never `${{ runner.temp }}` in a `run`, never an exported variable. `path: .kayghd-ci` on every checkout stays.
 - No input, output, job id, check name, `runs-on` or `on:` change. No change under `.github/scripts/`, to `README.md`, or to older specs/plans.
 - `BASELINE=5bf399f` stays in `check-skip-additive.sh` (spec §4.5, ruling Q4).
-- Docstring hygiene: no issue/PR numbers, SHAs, dates or spec-§ labels in workflow comments, test comments, test case labels or check-script text (`~/.claude/reference/docstring-hygiene.md`).
+- Docstring hygiene: no issue/PR numbers, SHAs, dates or spec-§ labels in workflow comments, test comments, test case labels or check-script text, except the `5bf399f` that check-skip-additive.sh's `BASELINE` and its header name (`~/.claude/reference/docstring-hygiene.md`).
 - Tests: implementer tasks run only the test files they touch plus actionlint, as blocking calls. The orchestrator runs `bash tests/run.sh` after each task and expects `tests/run.sh: all 13 file(s) passed` from Task 1 on.
 - actionlint: `uvx --from actionlint-py==1.7.12.25 actionlint` exits 0 with no `shellcheck` on `PATH`; with `shellcheck` on `PATH` it reports exactly the 9 SC2016 infos `6e17316` reports and none in a new or rewritten `run`.
 - Probes P1-P8 run on a scratch copy, never committed: `rm -rf /tmp/probe32 && cp -a <worktree> /tmp/probe32`, edit `/tmp/probe32/.github/workflows/<file>`, run `bash /tmp/probe32/tests/<check>.sh`, then restore that file with `cp <worktree>/.github/workflows/<file> /tmp/probe32/.github/workflows/`.
@@ -114,7 +114,7 @@ Effort: 0.25 d. Depends on Task 1 (`MOVE`, `MOVE_STEP`, python-test's step).
 - [ ] **Step 2: Run to verify they fail**
 
 Run: `bash tests/check-shared-steps.sh; echo rc=$?; bash tests/check-skip-additive.sh; echo rc=$?`
-Expected: `has no step 'Move the shared scripts out of the workspace'` for rust-pyo3 `rust`, `python`, python-lint `lint`, coverage-gates `gate`, plus the coverage-gates order line, rc 1; check-skip-additive `steps are […], expected […]` for rust-pyo3 both jobs and python-lint lint, rc 1.
+Expected: `has no step 'Move the shared scripts out of the workspace'` for rust-pyo3 `rust`, `python`, python-lint `lint`, coverage-gates `gate` (twice: the per-job rule and the order chain's missing-step line; the order line itself needs every chain step present), rc 1; check-skip-additive `steps are […], expected […]` for rust-pyo3 both jobs and python-lint lint, rc 1.
 
 - [ ] **Step 3: Add the step to the four jobs** — Global Constraints text, the per-job `if`. In python-lint, delete `:77-85` (the four-line comment and the symlink step) and put the move step in their place.
 
@@ -213,3 +213,12 @@ def test_no_kayghd_ci_entry_in_the_workspace() -> None:
 - V5 flash-maxsim `test / test` summary: the coverage and pyright lines it shows on `v2` appear unchanged; no `Ran in full: … shared scripts were not checked out` line.
 
 **Teardown:** `gh pr close <n> --delete-branch` in both repos; remove both worktrees; record run ids and results in the ledger.
+
+## Review triage
+
+Plan review round 1 (`~/.local/state/kayghd-orchestration/KayGHD/32/plan-review/triage.jsonl`):
+
+- pr1-A1 (python-lint calls broken between the Task 2 and Task 3 commits): rebutted — accepted by orchestrator: squash merge, v2 moves only after merge; header sentence under **Architecture** records it
+- pr1-A2 (same intermediate-commit class for python-test, rust-pyo3 and coverage-gates): rebutted — accepted by orchestrator: squash merge, v2 moves only after merge; same header sentence
+- pr1-A3 (Task 2 Step 2 expected the coverage-gates order line): applied — Task 2 Step 2 Expected now names the chain's missing-step line
+- pr1-A4 (docstring-hygiene constraint vs the `BASELINE 5bf399f` header): applied — Global Constraints docstring-hygiene line excepts `5bf399f`
