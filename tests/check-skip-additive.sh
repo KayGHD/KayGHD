@@ -9,7 +9,8 @@
 #   (2) per job, the step list is the baseline list with the new steps inserted: the
 #       decision steps after the shared-scripts checkout, the record steps last (python-test
 #       re-publishes its reports just before them), and python-lint gains a shared-scripts
-#       checkout after its workspace checkout. Every baseline step equals its baseline copy,
+#       checkout after its workspace checkout, then `Keep the shared scripts out of the
+#       lint run`, equal to its fixed mapping. Every baseline step equals its baseline copy,
 #       except that a step after `Skip if tested` has its `if` in the guarded form (no `if`
 #       becomes `${{ GUARD }}`; `X` or `${{ X }}` becomes `${{ GUARD && (X) }}`, compared
 #       string-exact); python-test's `Locate this workflow's commit` and `Check out the
@@ -81,6 +82,11 @@ TEST_SHARED_IF = (
     "(job.workflow_sha != '' && job.workflow_repository != '') }}"
 )
 LINT_SHARED_IF = "${{ job.workflow_sha != '' && job.workflow_repository != '' }}"
+LINT_KEEP_OUT = {
+    "name": "Keep the shared scripts out of the lint run",
+    "if": LINT_SHARED_IF,
+    "run": 'mv .kayghd-ci "$RUNNER_TEMP/kayghd-ci"\nln -s "$RUNNER_TEMP/kayghd-ci" .kayghd-ci\n',
+}
 SKIP_INPUT = yaml.safe_load(
     """
 description: >
@@ -379,6 +385,7 @@ def expect_python_lint(wf, job, steps, test_steps):
     else:
         lint_shared = with_if(shared[0], LINT_SHARED_IF)
     head = [(label(s), s) for s in head] + [(SHARED, lint_shared)]
+    head.append((LINT_KEEP_OUT["name"], LINT_KEEP_OUT))
     return head + new_steps(NEW_DECISION) + guard_all(rest) + new_steps(NEW_RECORD)
 
 

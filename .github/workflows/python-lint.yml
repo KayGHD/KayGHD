@@ -74,6 +74,16 @@ jobs:
           sparse-checkout: .github/scripts
           persist-credentials: false
 
+      # The shared scripts are Python too, and `ruff check .` would lint them under the
+      # caller's rules. A symlink to a directory outside the workspace keeps every
+      # `.kayghd-ci/...` path working while ruff, black and pyright skip it: none of them
+      # follows a symlinked directory that resolves outside the project root.
+      - name: Keep the shared scripts out of the lint run
+        if: ${{ job.workflow_sha != '' && job.workflow_repository != '' }}
+        run: |
+          mv .kayghd-ci "$RUNNER_TEMP/kayghd-ci"
+          ln -s "$RUNNER_TEMP/kayghd-ci" .kayghd-ci
+
       - name: Find a PR run that tested this state
         id: tested-find
         continue-on-error: true
