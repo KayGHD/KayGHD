@@ -69,6 +69,7 @@ NEW_DECISION = (
 )
 NEW_RECORD = ("Record the tested state", "Upload the tested record")
 REPUBLISH = "Re-publish the PR run's reports"
+MOVE = "Move the shared scripts out of the workspace"
 SHARED = "Check out the shared scripts"
 UPLOAD = "Upload coverage and pyright reports"
 LOCATE = "Locate this workflow's commit"
@@ -373,7 +374,7 @@ def expect_python_test(wf, job, steps, test_steps):
         body.append((name, s))
         if name == UPLOAD:
             body += guard_all(TESTMON_SAVE)
-    return head + new_steps(NEW_DECISION) + body + new_steps((REPUBLISH,) + NEW_RECORD)
+    return head + new_steps((MOVE,) + NEW_DECISION) + body + new_steps((REPUBLISH,) + NEW_RECORD)
 
 
 def expect_python_lint(wf, job, steps, test_steps):

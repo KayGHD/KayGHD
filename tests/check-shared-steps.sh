@@ -33,6 +33,8 @@
 # checkout (the first step, `actions/checkout@v7`, unnamed), "Locate this workflow's
 # commit", "Check out the shared scripts", "Download the test job's reports", then
 # "Coverage gates", which is the last step.
+# python-test.yml `test` carries "Move the shared scripts out of the workspace", pinned key
+# for key except `if`.
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -223,6 +225,11 @@ REPUBLISH_STEP = {
         "if-no-files-found": "error",
     },
 }
+MOVE = "Move the shared scripts out of the workspace"
+MOVE_STEP = {
+    "name": MOVE,
+    "run": 'rm -rf "${RUNNER_TEMP:?}/kayghd-ci"\nmv .kayghd-ci "$RUNNER_TEMP/kayghd-ci"\n',
+}
 # The env keys that differ per job, by step name.
 PER_JOB_ENV = {FIND: ("TESTED_JOB",), RECORD: ("TESTED_JOB", "REPORTS_ID", "SELECTION")}
 
@@ -255,6 +262,16 @@ elif py_republish[0] != REPUBLISH_STEP:
         f"python-test.yml job 'test' step {REPUBLISH!r} differs from the contract: "
         f"expected {REPUBLISH_STEP!r}, got {py_republish[0]!r}"
     )
+py_move = [s for s in py_jobs["test"].get("steps") or [] if s.get("name") == MOVE]
+if len(py_move) != 1:
+    failures.append(f"python-test.yml job 'test' must have exactly one step {MOVE!r}")
+else:
+    py_move_got = {k: v for k, v in py_move[0].items() if k != "if"}
+    if py_move_got != MOVE_STEP:
+        failures.append(
+            f"python-test.yml job 'test' step {MOVE!r} differs from the contract: "
+            f"expected {MOVE_STEP!r}, got {py_move_got!r}"
+        )
 for name, want in PINNED_IF.items():
     if name in py_new and py_new[name].get("if") != want:
         failures.append(
