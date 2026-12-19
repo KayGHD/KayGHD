@@ -1,7 +1,7 @@
 ---
 Date: 2026-12-19
 Last revised: 2026-12-19
-Status: Draft for review
+Status: Plan-ready
 Branch: fix/32-shared-scripts-out-of-workspace
 Roadmap: KayGHD/KayGHD#32 (follows #31, which moved only python-lint.yml's checkout out of the tree)
 Effort: about 1.25 days (see §8)
@@ -93,7 +93,7 @@ precedent for keeping KayGHD artifacts outside the tree.
   output).
 - Scripts find their siblings through `$(dirname "$0")`: `testmon.sh:187` (import-check.sh) and
   `testmon.sh:245` (line-coverage-config.py). There is no `cd`, `pushd`, `BASH_SOURCE`,
-  `GITHUB_WORKSPACE` or `__file__` use in any script (grep).
+  `GITHUB_WORKSPACE` use in any script, and the one `__file__` (`import-check.sh:19`) is the imported module's, not the script's (grep).
 - Caller files are read relative to `$PWD`, the workspace root (the step's default working
   directory; no step in the four workflows sets `working-directory`, grep). Examples:
   `testmon-passes.sh` calls `.venv/bin/pytest` from the workspace root (its header, `:8`);
@@ -128,7 +128,7 @@ precedent for keeping KayGHD artifacts outside the tree.
     (`guard_all`, `:298-300`; `compare_step`, `:308-322`). The baseline steps that call scripts
     therefore pin `.kayghd-ci/` text: python-test "Set up Rust", "Native build env" and "Import
     the native module" (5bf399f `:207`, `:213`, `:292`), and rust-pyo3 setup-rust, cargo-each,
-    maturin-env and import-check (5bf399f `:134-316`, 10 sites; `git show 5bf399f:…` grep).
+    maturin-env and import-check (5bf399f `:134-316`, 9 sites; `git show 5bf399f:…` grep).
   - The fixed testmon mappings pin `.kayghd-ci/` at `:170`, `:191` and `:220`.
   - New skip-if-tested steps are checked by name and position only (`new_steps`, `:303-305`):
     "The skip-if-tested steps' contents are check-shared-steps.sh's to check" (`:20-21`).
@@ -142,7 +142,9 @@ precedent for keeping KayGHD artifacts outside the tree.
   `setup_sandbox` exports a per-sandbox `RUNNER_TEMP="$SANDBOX/runner-temp"`
   (`tests/lib.sh:18`, `:25`).
 - Baseline: `bash tests/run.sh` prints `tests/run.sh: all 12 file(s) passed`, and
-  `uvx --from actionlint-py==1.7.12.25 actionlint` exits 0 (both run this session).
+  `uvx --from actionlint-py==1.7.12.25 actionlint` exits 0 with no `shellcheck` on `PATH`
+  (both run this session; with `shellcheck` on `PATH` it reports 9 pre-existing SC2016 infos
+  on `6e17316`, measured by the spec review).
 - `README.md` has no `.kayghd-ci` mention (grep: 0 lines). Its shared-scripts sentences
   (`:45`, `:49`) describe what is checked out, not where it lives, so it does not change.
 
@@ -158,7 +160,7 @@ precedent for keeping KayGHD artifacts outside the tree.
   (`src/git-command-manager.ts:480-481`, `src/git-directory-helper.ts:91-107`). When the
   existing directory has no `.git`, has another fetch URL, or the clean fails, it deletes the
   directory's contents instead (`src/git-directory-helper.ts:26-30`, `:116-123`). Each shared
-  job's first checkout step is a bare `- uses: actions/checkout@v7` with no `with:`
+  job's first checkout step is `- uses: actions/checkout@v7` with no `clean` input (coverage-gates sets only `fetch-depth: 2`)
   (`python-test.yml:208`, `rust-pyo3.yml:116`, `python-lint.yml:65`, `coverage-gates.yml`
   first step, pinned by `check-shared-steps.sh:340-345`). So `clean` is on.
 - **Post-step cleanup.** The post step of the shared-scripts checkout returns at once when
@@ -212,8 +214,8 @@ The rewrite is mechanical. It is the regex `\.kayghd-ci/(\.github/scripts/[\w.-]
 of the four workflows and got `coverage-gates.yml 1, python-lint.yml 3, python-test.yml 9,
 rust-pyo3.yml 15, total 28`. After it, the only `.kayghd-ci` strings left were the five
 `path: .kayghd-ci` lines and python-lint's #31 step. With the repo's `.github/actionlint.yaml`,
-`uvx --from actionlint-py==1.7.12.25 actionlint` exited 0 on the rewritten copy. (shellcheck is
-not on this host's `PATH`, so actionlint's shellcheck pass did not run. See §7 row 6.)
+`uvx --from actionlint-py==1.7.12.25 actionlint` exited 0 on the rewritten copy. (shellcheck was not on
+this host's `PATH` for that run; the spec review ran the shellcheck pass, §7 row 6.)
 
 The `path: .kayghd-ci` of each checkout does not change. So "Check out the shared scripts" stays
 byte-identical, and its cross-job equality rule (`check-shared-steps.sh:95-125`, `:313-326`)
@@ -434,7 +436,8 @@ Each builds `"$RUNNER_TEMP/kayghd-ci/.github"` after `setup_sandbox` and links
 
 ### 5.3 Static checks
 
-- `uvx --from actionlint-py==1.7.12.25 actionlint` exits 0.
+- `uvx --from actionlint-py==1.7.12.25 actionlint` exits 0 with no `shellcheck` on `PATH`. With `shellcheck` on `PATH` it reports exactly the 9 SC2016 info findings `6e17316` already reports, and none in a new or rewritten `run`. Optional, to run the
+  shellcheck pass on a host without it: put `uvx --from shellcheck-py shellcheck` on `PATH` first.
 - `bash tests/check-shared-steps.sh` prints `check-shared-steps.sh: ok`. Negative probes, each
   on a scratch copy of the workflows and not committed, must fail with the named line:
   - **P1:** drop the `rm -rf` line from rust-pyo3 `python`'s MOVE → `differs from python-test.yml`.
@@ -487,7 +490,7 @@ It passes only when no entry exists. flash-maxsim's own published-files tests, r
 
 | # | Run | Expected, read with `gh run view <id> --json jobs` and `gh run view <id> --log` |
 |---|---|---|
-| V1 | flash-maxsim draft PR, `pull_request` run | `test / test`, `coverage-gates / gate` and `lint / lint` conclude `success`. pytest reports `test_zz_kayghd_workspace.py` passed, and `test_published_files_equals_git_selection`, `test_published_files_is_the_mirror_selection` and `test_published_text_carries_no_provenance` passed |
+| V1 | flash-maxsim draft PR, `pull_request` run | `test / test`, `coverage-gates / gate` and `lint / lint (3.12)` conclude `success`. pytest reports `test_zz_kayghd_workspace.py` passed, and `test_published_files_equals_git_selection`, `test_published_files_is_the_mirror_selection` and `test_published_text_carries_no_provenance` passed |
 | V2 | tslp-tools draft PR, `pull_request` run | `rust-pyo3 / rust` and `rust-pyo3 / python` conclude `success`. pytest reports `test_zz_kayghd_workspace.py` passed |
 | V3 | Every job log of V1 and V2 | "Move the shared scripts out of the workspace" concluded `success`. The logs contain no `No such file or directory` and no `kayghd-ci/.kayghd-ci`. The steps run under `continue-on-error` (find, record) would hide a bad path, so V4 checks them separately |
 | V4 | Each V1/V2 run's artifacts (`gh api repos/KayGHD/<repo>/actions/runs/<id>/artifacts`) | A `kayghd-tested-*` record artifact exists for each of the four jobs that record (python-test `test`, python-lint `lint` (one leg, `python-versions: '["3.12"]'`), rust-pyo3 `rust` and `python`), proving that `skip-if-tested.sh record` ran from the new path. The flash-maxsim `test` job also uploaded `reports` |
@@ -517,7 +520,7 @@ the new path), on §5.1, and on the `run`-text predicate in §5.3. Accepted.
 | 3 | Does python-lint join the layout? | Yes, and it drops its symlink (ruling Q2, §4.2). Lint invocations are unchanged; only its three script paths and the move step change. |
 | 4 | How is the move step pinned? | check-shared-steps pins its text (`MOVE_STEP`), its position immediately after the checkout, and its `if` = the checkout's `if` in every job. check-skip-additive checks its name and position only (ruling Q3, §4.4, §4.5). |
 | 5 | check-skip-additive header: rebaseline or grow? | Grow against `5bf399f`, and delete the #22-era sentence (§4.5, with `git log -L` evidence). |
-| 6 | Does actionlint's shellcheck pass accept the new run bodies? | Not run on this host (`which shellcheck`: not found). Accepted: CI's `lint.yml` actionlint run covers it, and the new bodies use only constructs the workflows already use (`${VAR:?}` excepted; it is POSIX). |
+| 6 | Does actionlint's shellcheck pass accept the new run bodies? | Yes. With `uvx --from shellcheck-py shellcheck` (0.12.0) on `PATH`, actionlint 1.7.12.25 reports on the rewritten workflows the same 9 SC2016 info findings it reports on `6e17316` (pre-existing single-quoted summary `echo`s), and none in a new or rewritten `run`. No workflow in this repo runs actionlint in CI, so this local run is the check. |
 | 7 | Live check for rust-pyo3? | tslp-tools draft PR (ruling Q5, §5.4 V2). |
 | 8 | Empirical question 1 (anything relying on the workspace location)? | No (§3.2, §4.3, spike S4). |
 | 9 | Empirical question 2 (stale `.kayghd-ci` in a persistent workspace)? | Removed by the workspace checkout's `git clean -ffdx` or content delete. No removal step is needed (§3.4, §4.2 mode 5, spike S2). |
@@ -535,4 +538,11 @@ the new path), on §5.1, and on the `run`-text predicate in §5.3. Accepted.
 
 ## Review triage
 
-(none yet)
+Spec review round 1 (`~/.local/state/kayghd-orchestration/KayGHD/32/spec-review/triage.jsonl`; orchestrator ruled all six FIX-NOW):
+
+- sr1-I1 (§7 row 6 cited a nonexistent `lint.yml`): applied — §7 row 6 now cites the review's actionlint + shellcheck 0.12.0 run (9 pre-existing SC2016 infos, none new); §4.1 S5 note updated
+- sr1-A1 (actionlint gate is host-dependent): applied — §5.3 states the no-shellcheck condition, the 9-info baseline and the optional `uvx --from shellcheck-py` run; §3.3 baseline line qualified
+- sr1-A2 (coverage-gates' first checkout has `fetch-depth: 2`): applied — §3.4 "no `clean` input"
+- sr1-A3 (rust-pyo3 baseline count 10 → 9): applied — §3.3
+- sr1-A4 (`__file__` in import-check.sh:19): applied — §3.2 claim narrowed
+- sr1-A5 (matrix-suffixed check name): applied — §5.4 V1 `lint / lint (3.12)`
