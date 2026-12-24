@@ -19,8 +19,8 @@
 #       `"$RUNNER_TEMP/kayghd-ci/.github/scripts/<file>"`; python-test's `Locate this
 #       workflow's commit` and `Check out the shared scripts` have exactly their widened
 #       `if`s (each also tests `inputs.testmon-always-run`); its upload step gains only
-#       `id: reports`. python-lint's new checkout is python-test's baseline one with its own
-#       `if`. The skip-if-tested steps' contents are check-shared-steps.sh's to check; here
+#       `id: reports` and `with.overwrite: true`. python-lint's new checkout is
+#       python-test's baseline one with its own `if`. The skip-if-tested steps' contents are check-shared-steps.sh's to check; here
 #       only their names and positions count. python-test's testmon steps `Testmon plan`,
 #       `Restore testmon data` and `Testmon decide` sit immediately before `pytest`, and
 #       `Save testmon data` immediately after the reports upload; each equals its fixed
@@ -377,6 +377,7 @@ def expect_python_test(wf, job, steps, test_steps):
         if name == UPLOAD:
             s = dict(s)
             s["id"] = "reports"
+            s["with"] = {**s["with"], "overwrite": True}
         body.append((name, s))
         if name == UPLOAD:
             body += guard_all(TESTMON_SAVE)

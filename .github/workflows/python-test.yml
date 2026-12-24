@@ -632,6 +632,10 @@ jobs:
             pyright.json
           retention-days: 14
           if-no-files-found: ignore
+          # A re-run is a new attempt of the same run. download-artifact picks one artifact
+          # per name by highest id, and ids do not follow upload order, so a second
+          # `reports` could hand a reader the earlier attempt's. Keep only this one.
+          overwrite: true
 
       - name: Save testmon data
         if: ${{ steps.tested.outputs.skip != 'true' && (success() && inputs.testmon && steps.testmon-plan.outputs.mode == 'record') }}
@@ -648,6 +652,7 @@ jobs:
           path: ${{ steps.tested.outputs.reports-dir }}
           retention-days: 14
           if-no-files-found: error
+          overwrite: true
 
       - name: Record the tested state
         id: tested-record

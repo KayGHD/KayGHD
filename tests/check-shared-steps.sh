@@ -38,6 +38,8 @@
 # out of the workspace" step, immediately after "Check out the shared scripts", equal key
 # for key except `if` to the MOVE_STEP contract pinned in this file; its `if` equals that
 # job's checkout `if`. In coverage-gates.yml the step carries no `if`.
+# Both python-test.yml steps that upload `reports` set `overwrite: true`: a run keeps one
+# `reports`, so a re-run's readers never get an earlier attempt's.
 # No step of any job of the four workflows has a `run` that names `.kayghd-ci/`: the
 # scripts are called at "$RUNNER_TEMP/kayghd-ci/.github/scripts/<file>".
 # shellcheck source=/dev/null
@@ -252,6 +254,7 @@ REPUBLISH_STEP = {
         "path": "${{ steps.tested.outputs.reports-dir }}",
         "retention-days": 14,
         "if-no-files-found": "error",
+        "overwrite": True,
     },
 }
 MOVE = "Move the shared scripts out of the workspace"
@@ -302,6 +305,19 @@ for name, want in PINNED_NAME.items():
         failures.append(
             f"python-test.yml job 'test' step {name!r} must have with.name: {want!r}, "
             f"got {(py_new[name].get('with') or {}).get('name')!r}"
+        )
+uploads = [
+    s
+    for s in py_jobs["test"].get("steps") or []
+    if str(s.get("uses", "")).startswith("actions/upload-artifact@")
+    and (s.get("with") or {}).get("name") == "reports"
+]
+if len(uploads) != 2:
+    failures.append(f"python-test.yml job 'test' must upload `reports` in 2 steps, got {len(uploads)}")
+for step in uploads:
+    if step["with"].get("overwrite") is not True:
+        failures.append(
+            f"python-test.yml job 'test' step {step.get('name')!r} must have with.overwrite: true"
         )
 if RECORD in py_new and (py_new[RECORD].get("env") or {}).get("REPORTS_ID") != REPORTS_ID:
     failures.append(
